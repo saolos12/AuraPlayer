@@ -13,11 +13,15 @@ import type {
 import { formatTechnicalBadge, formatTime } from '../utils/format';
 import {
   IconDisc,
+  IconHeart,
+  IconHome,
   IconLibrary,
   IconLyrics,
   IconNext,
   IconPause,
   IconPlay,
+  IconPlaylist,
+  IconPlus,
   IconPrev,
   IconQueue,
   IconRepeat,
@@ -88,6 +92,11 @@ interface Props {
   onSelectCoverMode: () => void;
   onSelectVideoMode: () => void;
   onYtSlotRectChange: (rect: YtSlotRect | null) => void;
+  isFavorite: boolean;
+  onToggleFavorite: () => void;
+  onOpenPlaylistPicker: () => void;
+  onGoHome: () => void;
+  onGoPlaylists: () => void;
 }
 
 export function PlayerStage(props: Props) {
@@ -133,6 +142,11 @@ export function PlayerStage(props: Props) {
     onSelectCoverMode,
     onSelectVideoMode,
     onYtSlotRectChange,
+    isFavorite,
+    onToggleFavorite,
+    onOpenPlaylistPicker,
+    onGoHome,
+    onGoPlaylists,
   } = props;
 
   const isVideoVisible = isYouTubeTrack && ytViewMode === 'video';
@@ -401,7 +415,29 @@ export function PlayerStage(props: Props) {
                     : 'Abre Biblioteca para elegir FLAC local, streaming abierto o acompañante.'}
                 </p>
               </div>
-              {!hasTrack && (
+              {hasTrack ? (
+                <div className="flex items-center gap-1 shrink-0 mt-1">
+                  <button
+                    type="button"
+                    onClick={onToggleFavorite}
+                    className="w-8 h-8 flex items-center justify-center rounded-full text-white/62 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    style={isFavorite ? { color: accentHex } : undefined}
+                    title={isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                    aria-label={isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                  >
+                    <IconHeart size={17} filled={isFavorite} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenPlaylistPicker}
+                    className="w-8 h-8 flex items-center justify-center rounded-full text-white/62 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    title="Agregar a playlist"
+                    aria-label="Agregar a playlist"
+                  >
+                    <IconPlus size={17} />
+                  </button>
+                </div>
+              ) : (
                 <button
                   onClick={onOpenDrawer}
                   className="shrink-0 mt-1 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-black text-[12px] font-semibold hover:bg-white/90 transition-colors cursor-pointer"
@@ -696,21 +732,44 @@ export function PlayerStage(props: Props) {
             )}
           </button>
 
-          <div className={clsx('min-w-0', panelOpen ? 'flex-1' : 'w-full max-w-[340px]')}>
-            <h1
-              className={clsx(
-                'font-display font-bold tracking-[-0.02em] text-white truncate',
-                panelOpen ? 'text-[15px]' : 'text-[22px]'
+          <div className={clsx('min-w-0', panelOpen ? 'flex-1' : 'w-full max-w-[340px] flex items-start justify-between gap-2')}>
+            <div className="min-w-0 flex-1">
+              <h1
+                className={clsx(
+                  'font-display font-bold tracking-[-0.02em] text-white truncate',
+                  panelOpen ? 'text-[15px]' : 'text-[22px]'
+                )}
+              >
+                {hasTrack ? title : 'Listo para escuchar'}
+              </h1>
+              <p className={clsx('text-white/60 truncate', panelOpen ? 'text-[12px]' : 'text-[14px] mt-0.5')}>
+                {hasTrack ? artist : 'Abre Inicio para elegir tu música'}
+              </p>
+              {!panelOpen && techBadge && (
+                <div className="text-[10.5px] font-semibold tracking-[0.06em] uppercase text-white/52 tabular-nums mt-2 truncate">
+                  {techBadge}
+                </div>
               )}
-            >
-              {hasTrack ? title : 'Listo para escuchar'}
-            </h1>
-            <p className={clsx('text-white/60 truncate', panelOpen ? 'text-[12px]' : 'text-[14px] mt-0.5')}>
-              {hasTrack ? artist : 'Abre Biblioteca para empezar'}
-            </p>
-            {!panelOpen && techBadge && (
-              <div className="text-[10.5px] font-semibold tracking-[0.06em] uppercase text-white/52 tabular-nums mt-2 truncate">
-                {techBadge}
+            </div>
+            {!panelOpen && hasTrack && (
+              <div className="flex items-center gap-1 shrink-0 pt-1">
+                <button
+                  type="button"
+                  onClick={onToggleFavorite}
+                  className="w-9 h-9 flex items-center justify-center rounded-full text-white/65"
+                  style={isFavorite ? { color: accentHex } : undefined}
+                  aria-label={isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+                >
+                  <IconHeart size={18} filled={isFavorite} />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenPlaylistPicker}
+                  className="w-9 h-9 flex items-center justify-center rounded-full text-white/65"
+                  aria-label="Agregar a playlist"
+                >
+                  <IconPlus size={18} />
+                </button>
               </div>
             )}
           </div>
@@ -822,33 +881,45 @@ export function PlayerStage(props: Props) {
 
       {/* Mobile bottom touch navigation bar */}
       <nav
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-20 flex items-center justify-around bg-[#0b0b0f]/82 backdrop-blur-lg border-t border-white/[0.08] pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-20 flex items-center justify-around bg-[#0b0b0f]/86 backdrop-blur-lg border-t border-white/[0.08] pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))]"
         aria-label="Navegación móvil"
       >
-        {(
-          [
-            ['hidden', 'Portada', <IconDisc key="d" size={18} />],
-            ['lyrics', 'Letras', <IconLyrics key="l" size={18} />],
-            ['queue', 'Cola', <IconQueue key="q" size={18} />],
-            ['spectrum', 'Señal', <IconSpectrum key="s" size={18} />],
-          ] as [SidePanelTab, string, JSX.Element][]
-        ).map(([id, label, icon]) => {
-          const active = panelTab === id;
-          return (
-            <button
-              key={id}
-              onClick={() => onChangePanel(id)}
-              className={clsx(
-                'flex flex-col items-center gap-0.5 px-4 py-1 rounded-lg text-[10.5px] font-medium transition-colors',
-                active ? 'text-white' : 'text-white/48'
-              )}
-              style={active ? { color: accentHex } : undefined}
-            >
-              {icon}
-              <span>{label}</span>
-            </button>
-          );
-        })}
+        <button
+          onClick={onGoHome}
+          className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium text-white/52"
+        >
+          <IconHome size={18} />
+          <span>Inicio</span>
+        </button>
+        <button
+          onClick={() => onChangePanel('hidden')}
+          className={clsx(
+            'flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium transition-colors',
+            panelTab === 'hidden' ? 'text-white' : 'text-white/52'
+          )}
+          style={panelTab === 'hidden' ? { color: accentHex } : undefined}
+        >
+          <IconDisc size={18} />
+          <span>Portada</span>
+        </button>
+        <button
+          onClick={() => onChangePanel('lyrics')}
+          className={clsx(
+            'flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium transition-colors',
+            panelTab === 'lyrics' ? 'text-white' : 'text-white/52'
+          )}
+          style={panelTab === 'lyrics' ? { color: accentHex } : undefined}
+        >
+          <IconLyrics size={18} />
+          <span>Letras</span>
+        </button>
+        <button
+          onClick={onGoPlaylists}
+          className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium text-white/52"
+        >
+          <IconPlaylist size={18} />
+          <span>Playlists</span>
+        </button>
       </nav>
     </main>
   );

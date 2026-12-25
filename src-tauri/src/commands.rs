@@ -3,11 +3,13 @@ use crate::companion::smtc::CompanionHandle;
 use crate::config::{generate_lan_pin, load_config, save_config};
 use crate::lan::{build_server_info, fetch_remote_state, send_remote_control};
 use crate::library::local::{load_library, save_library, scan_folder};
+use crate::library::user_data;
 use crate::metadata::artwork::resolve_artwork_and_palette;
 use crate::metadata::lyrics::{fetch_lyrics, translate_lines};
 use crate::models::{
     AppConfig, ArtworkResolution, CompanionState, LanRemoteState, LanServerInfo, LyricsPayload,
     PlaybackState, SubsonicConfig, Track, TrackSource, UnifiedFeedResult, UpdateInfo,
+    UserLibraryData,
 };
 use crate::providers::{archive, subsonic, unified_featured, unified_search};
 use std::path::PathBuf;
@@ -19,8 +21,11 @@ pub struct AppState {
     pub audio: AudioEngineHandle,
     pub companion: CompanionHandle,
     pub config: Mutex<AppConfig>,
+    pub user_data: Mutex<UserLibraryData>,
     pub loopback_active: Arc<AtomicBool>,
     pub loopback_stop: Arc<AtomicBool>,
+    #[cfg(not(target_os = "android"))]
+    pub force_quit: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -357,6 +362,120 @@ pub async fn youtube_fallback_ids(
 #[tauri::command]
 pub async fn check_app_update(platform: String) -> Result<UpdateInfo, String> {
     crate::updater::check_for_update(&platform).await
+}
+
+#[tauri::command]
+pub fn get_user_library_data(state: State<AppState>) -> UserLibraryData {
+    state
+        .user_data
+        .lock()
+        .map(|d| d.clone())
+        .unwrap_or_else(|_| user_data::load_user_data())
+}
+
+#[tauri::command]
+pub fn record_track_play(state: State<AppState>, track: Track) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::record_play(&mut guard, track, user_data::now_epoch_ms());
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn toggle_favorite_track(state: State<AppState>, track: Track) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::toggle_favorite(&mut guard, track);
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn create_playlist(
+    state: State<AppState>,
+    name: String,
+    description: String,
+) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::create_playlist(&mut guard, &name, &description, user_data::now_epoch_ms())?;
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn rename_playlist(
+    state: State<AppState>,
+    playlist_id: String,
+    name: String,
+    description: String,
+) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::rename_playlist(&mut guard, &playlist_id, &name, &description, user_data::now_epoch_ms())?;
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn delete_playlist(state: State<AppState>, playlist_id: String) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::delete_playlist(&mut guard, &playlist_id)?;
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn add_track_to_playlist(
+    state: State<AppState>,
+    playlist_id: String,
+    track: Track,
+) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::add_track_to_playlist(&mut guard, &playlist_id, track, user_data::now_epoch_ms())?;
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn remove_track_from_playlist(
+    state: State<AppState>,
+    playlist_id: String,
+    track_id: String,
+) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    user_data::remove_track_from_playlist(&mut guard, &playlist_id, &track_id, user_data::now_epoch_ms())?;
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn sync_desktop_media_state(
+    app: tauri::AppHandle,
+    title: String,
+    artist: String,
+    is_playing: bool,
+) {
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri::Manager;
+        let label = if title.trim().is_empty() {
+            "AuraPlayer".to_string()
+        } else if artist.trim().is_empty() {
+            format!("{} · AuraPlayer", title.trim())
+        } else {
+            format!("{} — {} · AuraPlayer", title.trim(), artist.trim())
+        };
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_title(&label);
+        }
+        if let Some(tray) = app.tray_by_id("aura-tray") {
+            let _ = tray.set_tooltip(Some(&label));
+        }
+        #[cfg(windows)]
+        crate::taskbar_win::update_taskbar_play_state(is_playing);
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, title, artist, is_playing);
+    }
 }
 
 #[tauri::command]

@@ -19,6 +19,15 @@ interface AuraAndroidBridge {
   getCompanionState: () => string;
   openExternalUrl?: (url: string) => void;
   logInfo?: (msg: string) => void;
+  syncWebMedia?: (
+    title: string,
+    artist: string,
+    artworkUrl: string,
+    isPlaying: boolean,
+    positionMs: number,
+    durationMs: number
+  ) => void;
+  stopWebMedia?: () => void;
 }
 
 function getAndroidBridge(): AuraAndroidBridge | null {
@@ -190,4 +199,35 @@ export async function bridgeOpenExternalUrl(url: string): Promise<void> {
 
 export function bridgeLogInfo(msg: string): void {
   getAndroidBridge()?.logInfo?.(msg);
+}
+
+export function bridgeSyncAndroidWebMedia(
+  title: string,
+  artist: string,
+  artworkUrl: string,
+  isPlaying: boolean,
+  positionMs: number,
+  durationMs: number
+): void {
+  getAndroidBridge()?.syncWebMedia?.(
+    title,
+    artist,
+    artworkUrl,
+    isPlaying,
+    Math.max(0, Math.round(positionMs)),
+    Math.max(0, Math.round(durationMs))
+  );
+}
+
+export function bridgeStopAndroidWebMedia(): void {
+  getAndroidBridge()?.stopWebMedia?.();
+}
+
+export async function bridgeSyncDesktopMedia(
+  title: string,
+  artist: string,
+  isPlaying: boolean
+): Promise<void> {
+  if (isAndroidApp()) return;
+  await invoke('sync_desktop_media_state', { title, artist, isPlaying }).catch(() => {});
 }

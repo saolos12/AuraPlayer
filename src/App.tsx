@@ -3,10 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
 import { ApiKeyOnboardingModal } from './components/ApiKeyOnboardingModal';
+import { BottomPlayerBar } from './components/BottomPlayerBar';
 import { FluidCanvas } from './components/FluidCanvas';
+import { HomeLibraryView } from './components/HomeLibraryView';
+import { IconDisc, IconHome, IconLyrics, IconPlaylist } from './components/Icons';
 import { LibraryDrawer } from './components/LibraryDrawer';
 import { MiniPlayer } from './components/MiniPlayer';
 import { PlayerStage } from './components/PlayerStage';
+import { PlaylistPickerModal } from './components/PlaylistPickerModal';
 import { TitleBar } from './components/TitleBar';
 import { UpdateBanner } from './components/UpdateBanner';
 import { YouTubeEmbedPlayer, type YouTubeCommand } from './components/YouTubeEmbedPlayer';
@@ -24,14 +28,19 @@ import {
   bridgeSeek,
   bridgeSetCompanionMode,
   bridgeSetVolume,
+  bridgeStopAndroidWebMedia,
+  bridgeSyncAndroidWebMedia,
+  bridgeSyncDesktopMedia,
   bridgeTogglePlay,
   isAndroidApp,
 } from './platform/bridge';
 import type {
   AppConfig,
+  AppView,
   ArtworkResolution,
   BackgroundStyle,
   CompanionState,
+  HomeSection,
   LanRemoteState,
   LyricsPayload,
   PaletteColors,
@@ -41,6 +50,7 @@ import type {
   SpectrumFrame,
   Track,
   UpdateInfo,
+  UserLibraryData,
   YtSlotRect,
 } from './types';
 import { DEFAULT_PALETTE } from './types';
@@ -65,6 +75,13 @@ const DEFAULT_CONFIG: AppConfig = {
   lanTargetPin: '',
   backgroundStyle: 'silk',
   enableFreeLibraries: false,
+  closeToTray: true,
+};
+
+const EMPTY_USER_DATA: UserLibraryData = {
+  playlists: [],
+  favorites: [],
+  history: [],
 };
 
 const EMPTY_SPECTRUM: SpectrumFrame = {
@@ -139,6 +156,11 @@ export default function App() {
   const [translating, setTranslating] = useState(false);
   const [translations, setTranslations] = useState<string[]>([]);
 
+  // Default to Home/Library-first launch; user opens full PlayerStage via bar or button.
+  const [appView, setAppView] = useState<AppView>('home');
+  const [homeSection, setHomeSection] = useState<HomeSection>('home');
+  const [userData, setUserData] = useState<UserLibraryData>(EMPTY_USER_DATA);
+  const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   // Default to Portada on mobile, 50/50 Lyrics split on desktop
   const [panelTab, setPanelTab] = useState<SidePanelTab>(() => (isAndroidApp() ? 'hidden' : 'lyrics'));
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -211,15 +233,19 @@ export default function App() {
           const comp = bridgeGetAndroidCompanionState();
           if (comp) setCompanion(comp);
           setAudioSessionId(bridgeGetAudioSessionId());
+          const ud = await invoke<UserLibraryData>('get_user_library_data').catch(() => EMPTY_USER_DATA);
+          setUserData(ud);
         } else {
-          const [lib, pb, comp] = await Promise.all([
+          const [lib, pb, comp, ud] = await Promise.all([
             invoke<Track[]>('get_local_library'),
             invoke<PlaybackState>('get_playback_state'),
             invoke<CompanionState>('get_companion_state'),
+            invoke<UserLibraryData>('get_user_library_data').catch(() => EMPTY_USER_DATA),
           ]);
           setLocalLibrary(lib);
           setPlayback(pb);
           setCompanion(comp);
+          setUserData(ud);
         }
       } catch {
         // First boot fallback
@@ -231,6 +257,9 @@ export default function App() {
     async (track: Track, list?: Track[]) => {
       setCompanionMode(false);
       setLanRemoteMode(false);
+      void invoke<UserLibraryData>('record_track_play', { track })
+        .then(setUserData)
+        .catch(() => {});
       if (list && list.length > 0) {
         setQueue(list);
         const foundIdx = list.findIndex((x) => x.id === track.id);
@@ -270,7 +299,9 @@ export default function App() {
       ytActiveRef.current = false;
       setYtActiveVideoId(null);
       setYtSlotRect(null);
-      if (!isAndroid) {
+      if (isAndroid) {
+        bridgeStopAndroidWebMedia();
+      } else {
         void invoke('set_loopback_active', { enabled: false }).catch(() => {});
       }
       try {
@@ -862,7 +893,144 @@ export default function App() {
     ? `Acompañando ${companionAppName}`
     : effectivePb.track?.providerLabel || '';
 
+  const handleToggleFavorite = useCallback((track: Track) => {
+    void invoke<UserLibraryData>('toggle_favorite_track', { track })
+      .then(setUserData)
+      .catch(() => {});
+  }, []);
+
+  const handleCreatePlaylist = useCallback(async (name: string, description: string) => {
+    const next = await invoke<UserLibraryData>('create_playlist', { name, description });
+    setUserData(next);
+  }, []);
+
+  const handleRenamePlaylist = useCallback(async (playlistId: string, name: string, description: string) => {
+    const next = await invoke<UserLibraryData>('rename_playlist', { playlistId, name, description });
+    setUserData(next);
+  }, []);
+
+  const handleDeletePlaylist = useCallback(async (playlistId: string) => {
+    const next = await invoke<UserLibraryData>('delete_playlist', { playlistId });
+    setUserData(next);
+  }, []);
+
+  const handleAddTrackToPlaylist = useCallback(async (playlistId: string, track: Track) => {
+    const next = await invoke<UserLibraryData>('add_track_to_playlist', { playlistId, track });
+    setUserData(next);
+  }, []);
+
+  const handleCreatePlaylistAndAdd = useCallback(
+    async (name: string, description: string, track: Track) => {
+      const afterCreate = await invoke<UserLibraryData>('create_playlist', { name, description });
+      const created = afterCreate.playlists[0];
+      if (created) {
+        const afterAdd = await invoke<UserLibraryData>('add_track_to_playlist', {
+          playlistId: created.id,
+          track,
+        });
+        setUserData(afterAdd);
+      } else {
+        setUserData(afterCreate);
+      }
+    },
+    []
+  );
+
+  const handleRemoveFromPlaylist = useCallback(async (playlistId: string, trackId: string) => {
+    const next = await invoke<UserLibraryData>('remove_track_from_playlist', { playlistId, trackId });
+    setUserData(next);
+  }, []);
+
   const backgroundStyle: BackgroundStyle = config.backgroundStyle || 'silk';
+  const currentIsFavorite = Boolean(
+    effectivePb.track && userData.favorites.some((t) => t.id === effectivePb.track?.id)
+  );
+
+  // Keep Android foreground MediaSession notification & Windows tray/taskbar synchronized.
+  useEffect(() => {
+    if (!hasTrack) {
+      if (isAndroid) bridgeStopAndroidWebMedia();
+      else void bridgeSyncDesktopMedia('', '', false);
+      return;
+    }
+    if (isAndroid && playback.track?.source === 'youtube' && !companionMode && !lanRemoteMode) {
+      bridgeSyncAndroidWebMedia(
+        activeTitle,
+        activeArtist,
+        artworkSrc || '',
+        activePlaying,
+        displayedPosMs,
+        activeDurMs
+      );
+    } else if (!isAndroid) {
+      void bridgeSyncDesktopMedia(activeTitle, activeArtist, activePlaying);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAndroid, hasTrack, activeTitle, activeArtist, artworkSrc, activePlaying, activeDurMs, playback.track?.source, companionMode, lanRemoteMode]);
+
+  // Wire Web MediaSession API for Windows 11 flyout & hardware/Bluetooth media keys.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      if (hasTrack) {
+        ms.metadata = new MediaMetadata({
+          title: activeTitle,
+          artist: activeArtist,
+          album: activeAlbum,
+          artwork: artworkSrc ? [{ src: artworkSrc, sizes: '512x512', type: 'image/jpeg' }] : [],
+        });
+        ms.playbackState = activePlaying ? 'playing' : 'paused';
+      } else {
+        ms.playbackState = 'none';
+      }
+      ms.setActionHandler('play', () => {
+        if (!activePlaying) handleTogglePlay();
+      });
+      ms.setActionHandler('pause', () => {
+        if (activePlaying) handleTogglePlay();
+      });
+      ms.setActionHandler('previoustrack', handlePrev);
+      ms.setActionHandler('nexttrack', handleNext);
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') handleSeek(details.seekTime * 1000);
+      });
+    } catch {
+      // Ignore unsupported mediaSession handlers
+    }
+  }, [hasTrack, activeTitle, activeArtist, activeAlbum, artworkSrc, activePlaying, handleTogglePlay, handlePrev, handleNext, handleSeek]);
+
+  // Wire desktop tray / Windows taskbar thumbnail buttons & Android lockscreen/notification actions.
+  useEffect(() => {
+    const handleAction = (action: string, posMs?: number) => {
+      if (action === 'toggle') handleTogglePlay();
+      else if (action === 'play') {
+        if (!activePlaying) handleTogglePlay();
+      } else if (action === 'pause') {
+        if (activePlaying) handleTogglePlay();
+      } else if (action === 'next') handleNext();
+      else if (action === 'prev') handlePrev();
+      else if (action === 'seek' && typeof posMs === 'number') handleSeek(posMs);
+      else if (action === 'mini') void handleToggleMiniPlayer();
+    };
+
+    if (isAndroid) {
+      const onMediaAction = (ev: Event) => {
+        const d = (ev as CustomEvent<{ action?: string; positionMs?: number }>).detail;
+        if (d?.action) handleAction(d.action, d.positionMs);
+      };
+      window.addEventListener('aura-android-media-action', onMediaAction);
+      return () => window.removeEventListener('aura-android-media-action', onMediaAction);
+    }
+
+    let unlistenTray: (() => void) | undefined;
+    void (async () => {
+      unlistenTray = await listen<string>('tray:action', (e) => {
+        if (typeof e.payload === 'string') handleAction(e.payload);
+      });
+    })();
+    return () => unlistenTray?.();
+  }, [isAndroid, activePlaying, handleTogglePlay, handleNext, handlePrev, handleSeek, handleToggleMiniPlayer]);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#09090c]">
@@ -892,6 +1060,9 @@ export default function App() {
             visible={chromeVisible}
             isAndroid={isAndroid}
             sourceLabel={sourceLabel}
+            appView={appView}
+            hasTrack={hasTrack}
+            onChangeAppView={setAppView}
             backgroundStyle={backgroundStyle}
             onChangeBackgroundStyle={handleChangeBackgroundStyle}
             companionAvailable={effectiveComp.available}
@@ -906,94 +1077,196 @@ export default function App() {
             isFullscreen={isFullscreen}
           />
 
-          <PlayerStage
-            title={activeTitle}
-            artist={activeArtist}
-            album={activeAlbum}
-            artworkSrc={artworkSrc}
-            animatedSrc={animatedSrc}
-            isLive={activeIsLive}
-            isPlaying={activePlaying}
-            buffering={effectivePb.buffering}
-            error={lanRemoteMode ? lanError : effectivePb.error}
-            positionMs={displayedPosMs}
-            durationMs={activeDurMs}
-            volume={effectivePb.volume}
-            shuffle={shuffle}
-            repeat={repeat}
-            lufsEnabled={effectivePb.lufsEnabled}
-            exclusiveMode={config.exclusiveMode}
-            companionMode={effectiveCompMode}
-            companionAppName={companionAppName}
-            lanRemoteMode={lanRemoteMode}
-            isAndroid={isAndroid}
-            audioSessionId={audioSessionId}
-            formatInfo={effectivePb.formatInfo || effectivePb.track?.formatInfo}
-            deepColorRgb={palette.colors[1]}
-            accentHex={palette.accentHex}
-            panelTab={panelTab}
-            onChangePanel={setPanelTab}
-            onTogglePlay={handleTogglePlay}
-            onPrev={handlePrev}
-            onNext={handleNext}
-            onSeek={handleSeek}
-            onVolume={handleVolume}
-            onToggleShuffle={() => setShuffle((s) => !s)}
-            onCycleRepeat={() => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
-            onToggleLufs={handleToggleLufs}
-            onOpenDrawer={() => setDrawerOpen(true)}
-            lyrics={lyrics}
-            lyricsLoading={lyricsLoading}
-            lyricsOffsetMs={lyricsOffsetMs}
-            onChangeLyricsOffset={(d) => setLyricsOffsetMs((o) => o + d)}
-            onResetLyricsOffset={() => setLyricsOffsetMs(0)}
-            showTranslation={showTranslation}
-            translating={translating}
-            translations={translations}
-            onToggleTranslation={() => void handleToggleTranslation()}
-            queue={queue}
-            currentQueueIndex={queueIdx}
-            onPlayQueueAt={(idx) => {
-              const t = queue[idx];
-              if (t) {
-                setQueueIdx(idx);
-                void playTrack(t);
+          {appView === 'home' ? (
+            <>
+              <HomeLibraryView
+                isAndroid={isAndroid}
+                config={config}
+                userData={userData}
+                localLibrary={localLibrary}
+                currentTrackId={effectivePb.track?.id}
+                hasTrack={hasTrack}
+                accentHex={palette.accentHex}
+                section={homeSection}
+                onChangeSection={setHomeSection}
+                onSaveConfig={handleSaveConfig}
+                onChangeBackgroundStyle={handleChangeBackgroundStyle}
+                onPlayTrack={(t, list) => void playTrack(t, list)}
+                onEnqueueTrack={(t) => setQueue((q) => [...q, t])}
+                onToggleFavorite={handleToggleFavorite}
+                onOpenPlaylistPicker={(t) => setPlaylistPickerTrack(t)}
+                onCreatePlaylist={handleCreatePlaylist}
+                onRenamePlaylist={handleRenamePlaylist}
+                onDeletePlaylist={handleDeletePlaylist}
+                onRemoveFromPlaylist={handleRemoveFromPlaylist}
+                onOpenFullLibrary={() => setDrawerOpen(true)}
+                onOpenApiKeyOnboarding={() => setOnboardingOpen(true)}
+                updateInfo={updateInfo}
+                updateChecking={updateChecking}
+                updateError={updateError}
+                onCheckUpdate={() => void handleCheckUpdate(true)}
+                feedRefreshKey={feedRefreshKey}
+              />
+
+              {hasTrack && (
+                <BottomPlayerBar
+                  title={activeTitle}
+                  artist={activeArtist}
+                  artworkSrc={artworkSrc}
+                  isPlaying={activePlaying}
+                  progress={activeDurMs > 0 ? displayedPosMs / activeDurMs : 0}
+                  isFavorite={currentIsFavorite}
+                  accentHex={palette.accentHex}
+                  isAndroid={isAndroid}
+                  onExpand={() => setAppView('player')}
+                  onToggleFavorite={() => effectivePb.track && handleToggleFavorite(effectivePb.track)}
+                  onPrev={handlePrev}
+                  onTogglePlay={handleTogglePlay}
+                  onNext={handleNext}
+                />
+              )}
+
+              {/* Mobile bottom nav inside Home view */}
+              <nav
+                className="lg:hidden fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around bg-[#0b0b0f]/92 backdrop-blur-lg border-t border-white/[0.08] pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))]"
+                aria-label="Navegación principal"
+              >
+                <button
+                  onClick={() => setHomeSection('home')}
+                  className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium"
+                  style={{ color: homeSection === 'home' ? palette.accentHex : 'rgba(255,255,255,0.52)' }}
+                >
+                  <IconHome size={18} />
+                  <span>Inicio</span>
+                </button>
+                <button
+                  onClick={() => setHomeSection('playlists')}
+                  className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium"
+                  style={{ color: homeSection === 'playlists' ? palette.accentHex : 'rgba(255,255,255,0.52)' }}
+                >
+                  <IconPlaylist size={18} />
+                  <span>Playlists</span>
+                </button>
+                <button
+                  onClick={() => setAppView('player')}
+                  className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium text-white/55"
+                >
+                  <IconDisc size={18} />
+                  <span>Reproductor</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setPanelTab('lyrics');
+                    setAppView('player');
+                  }}
+                  className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[10.5px] font-medium text-white/55"
+                >
+                  <IconLyrics size={18} />
+                  <span>Letras</span>
+                </button>
+              </nav>
+            </>
+          ) : (
+            <PlayerStage
+              title={activeTitle}
+              artist={activeArtist}
+              album={activeAlbum}
+              artworkSrc={artworkSrc}
+              animatedSrc={animatedSrc}
+              isLive={activeIsLive}
+              isPlaying={activePlaying}
+              buffering={effectivePb.buffering}
+              error={lanRemoteMode ? lanError : effectivePb.error}
+              positionMs={displayedPosMs}
+              durationMs={activeDurMs}
+              volume={effectivePb.volume}
+              shuffle={shuffle}
+              repeat={repeat}
+              lufsEnabled={effectivePb.lufsEnabled}
+              exclusiveMode={config.exclusiveMode}
+              companionMode={effectiveCompMode}
+              companionAppName={companionAppName}
+              lanRemoteMode={lanRemoteMode}
+              isAndroid={isAndroid}
+              audioSessionId={audioSessionId}
+              formatInfo={effectivePb.formatInfo || effectivePb.track?.formatInfo}
+              deepColorRgb={palette.colors[1]}
+              accentHex={palette.accentHex}
+              panelTab={panelTab}
+              onChangePanel={setPanelTab}
+              onTogglePlay={handleTogglePlay}
+              onPrev={handlePrev}
+              onNext={handleNext}
+              onSeek={handleSeek}
+              onVolume={handleVolume}
+              onToggleShuffle={() => setShuffle((s) => !s)}
+              onCycleRepeat={() => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
+              onToggleLufs={handleToggleLufs}
+              onOpenDrawer={() => setDrawerOpen(true)}
+              lyrics={lyrics}
+              lyricsLoading={lyricsLoading}
+              lyricsOffsetMs={lyricsOffsetMs}
+              onChangeLyricsOffset={(d) => setLyricsOffsetMs((o) => o + d)}
+              onResetLyricsOffset={() => setLyricsOffsetMs(0)}
+              showTranslation={showTranslation}
+              translating={translating}
+              translations={translations}
+              onToggleTranslation={() => void handleToggleTranslation()}
+              queue={queue}
+              currentQueueIndex={queueIdx}
+              onPlayQueueAt={(idx) => {
+                const t = queue[idx];
+                if (t) {
+                  setQueueIdx(idx);
+                  void playTrack(t);
+                }
+              }}
+              onMoveQueue={(from, to) => {
+                if (to < 0 || to >= queue.length) return;
+                const copy = [...queue];
+                const [moved] = copy.splice(from, 1);
+                copy.splice(to, 0, moved);
+                setQueue(copy);
+                if (queueIdx === from) setQueueIdx(to);
+                else if (from < queueIdx && to >= queueIdx) setQueueIdx(queueIdx - 1);
+                else if (from > queueIdx && to <= queueIdx) setQueueIdx(queueIdx + 1);
+              }}
+              onRemoveQueue={(idx) => {
+                const copy = queue.filter((_, i) => i !== idx);
+                setQueue(copy);
+                if (idx < queueIdx) setQueueIdx(queueIdx - 1);
+                else if (idx === queueIdx) setQueueIdx(-1);
+              }}
+              onClearQueue={() => {
+                setQueue([]);
+                setQueueIdx(-1);
+              }}
+              spectrumRef={spectrumRef}
+              hasTrack={hasTrack}
+              currentTrack={effectivePb.track}
+              isYouTubeTrack={
+                !lanRemoteMode &&
+                !companionMode &&
+                playback.track?.source === 'youtube' &&
+                Boolean(ytActiveVideoId || playback.track?.youtubeVideoId)
               }
-            }}
-            onMoveQueue={(from, to) => {
-              if (to < 0 || to >= queue.length) return;
-              const copy = [...queue];
-              const [moved] = copy.splice(from, 1);
-              copy.splice(to, 0, moved);
-              setQueue(copy);
-              if (queueIdx === from) setQueueIdx(to);
-              else if (from < queueIdx && to >= queueIdx) setQueueIdx(queueIdx - 1);
-              else if (from > queueIdx && to <= queueIdx) setQueueIdx(queueIdx + 1);
-            }}
-            onRemoveQueue={(idx) => {
-              const copy = queue.filter((_, i) => i !== idx);
-              setQueue(copy);
-              if (idx < queueIdx) setQueueIdx(queueIdx - 1);
-              else if (idx === queueIdx) setQueueIdx(-1);
-            }}
-            onClearQueue={() => {
-              setQueue([]);
-              setQueueIdx(-1);
-            }}
-            spectrumRef={spectrumRef}
-            hasTrack={hasTrack}
-            currentTrack={effectivePb.track}
-            isYouTubeTrack={
-              !lanRemoteMode &&
-              !companionMode &&
-              playback.track?.source === 'youtube' &&
-              Boolean(ytActiveVideoId || playback.track?.youtubeVideoId)
-            }
-            ytViewMode={ytViewMode}
-            onSelectCoverMode={() => setYtViewMode('cover')}
-            onSelectVideoMode={() => setYtViewMode('video')}
-            onYtSlotRectChange={setYtSlotRect}
-          />
+              ytViewMode={ytViewMode}
+              onSelectCoverMode={() => setYtViewMode('cover')}
+              onSelectVideoMode={() => setYtViewMode('video')}
+              onYtSlotRectChange={setYtSlotRect}
+              isFavorite={currentIsFavorite}
+              onToggleFavorite={() => effectivePb.track && handleToggleFavorite(effectivePb.track)}
+              onOpenPlaylistPicker={() => effectivePb.track && setPlaylistPickerTrack(effectivePb.track)}
+              onGoHome={() => {
+                setHomeSection('home');
+                setAppView('home');
+              }}
+              onGoPlaylists={() => {
+                setHomeSection('playlists');
+                setAppView('home');
+              }}
+            />
+          )}
 
           <LibraryDrawer
             isOpen={drawerOpen}
@@ -1025,6 +1298,14 @@ export default function App() {
               setOnboardingOpen(true);
             }}
             feedRefreshKey={feedRefreshKey}
+          />
+
+          <PlaylistPickerModal
+            track={playlistPickerTrack}
+            playlists={userData.playlists}
+            onClose={() => setPlaylistPickerTrack(null)}
+            onAddToPlaylist={handleAddTrackToPlaylist}
+            onCreateAndAdd={handleCreatePlaylistAndAdd}
           />
 
           <ApiKeyOnboardingModal
@@ -1060,7 +1341,7 @@ export default function App() {
                   ? playback.volume
                   : config.volume || 0.85
               }
-              visible={ytViewMode === 'video' && !drawerOpen}
+              visible={appView === 'player' && ytViewMode === 'video' && !drawerOpen}
               targetRect={ytSlotRect}
               onProgress={(pos, dur) => {
                 setPlayback((prev) =>

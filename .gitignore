@@ -17,6 +17,7 @@ local.properties
 .env.*
 config.json
 library.json
+user_data.json
 
 # Binaries, packages & logs
 *.apk

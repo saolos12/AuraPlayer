@@ -54,6 +54,10 @@ pub fn library_path() -> PathBuf {
     app_config_dir().join("library.json")
 }
 
+pub fn user_data_path() -> PathBuf {
+    app_config_dir().join("user_data.json")
+}
+
 pub fn generate_lan_pin() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();

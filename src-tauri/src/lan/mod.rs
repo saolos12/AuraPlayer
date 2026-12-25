@@ -92,8 +92,26 @@ pub fn build_yt_player_html(video_id: &str) -> String {
   var pendingVolume = 100;
   var wantPlay = true;
   var retryTimer = null;
+  var pauseRecoverTimer = null;
+  var recoverCount = 0;
   var lastDiagAt = 0;
   var timer = null;
+
+  // Keep mobile YouTube iframe from auto-pausing when Android app enters background.
+  try {{
+    Object.defineProperty(document, "hidden", {{ get: function() {{ return false; }}, configurable: true }});
+    Object.defineProperty(document, "webkitHidden", {{ get: function() {{ return false; }}, configurable: true }});
+    Object.defineProperty(document, "visibilityState", {{ get: function() {{ return "visible"; }}, configurable: true }});
+  }} catch (_) {{}}
+  try {{
+    var swallow = function(ev) {{ ev.stopImmediatePropagation(); }};
+    document.addEventListener("visibilitychange", swallow, true);
+    document.addEventListener("webkitvisibilitychange", swallow, true);
+    window.addEventListener("visibilitychange", swallow, true);
+    window.addEventListener("webkitvisibilitychange", swallow, true);
+    window.addEventListener("pagehide", swallow, true);
+    window.addEventListener("blur", swallow, true);
+  }} catch (_) {{}}
 
   function post(msg) {{
     try {{
@@ -182,6 +200,29 @@ pub fn build_yt_player_html(video_id: &str) -> String {
             if (retryTimer) {{ clearTimeout(retryTimer); retryTimer = null; }}
             emitProgress();
           }}
+          if (e.data === 1) {{
+            recoverCount = 0;
+            if (pauseRecoverTimer) {{
+              clearTimeout(pauseRecoverTimer);
+              pauseRecoverTimer = null;
+            }}
+          }}
+          if ((e.data === 2 || e.data === 3) && wantPlay && recoverCount < 3) {{
+            if (pauseRecoverTimer) clearTimeout(pauseRecoverTimer);
+            var delayMs = e.data === 2 ? 250 : 900;
+            pauseRecoverTimer = setTimeout(function() {{
+              pauseRecoverTimer = null;
+              if (!player || !ready || !wantPlay) return;
+              try {{
+                var st = player.getPlayerState ? player.getPlayerState() : -99;
+                if (st === 2 || st === 3) {{
+                  recoverCount += 1;
+                  ensureAudible();
+                  player.playVideo();
+                }}
+              }} catch (_) {{}}
+            }}, delayMs);
+          }}
           if ((e.data === 5 || e.data === -1) && wantPlay) {{
             if (retryTimer) clearTimeout(retryTimer);
             retryTimer = setTimeout(function() {{
@@ -205,6 +246,7 @@ pub fn build_yt_player_html(video_id: &str) -> String {
       var clean = d.videoId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20);
       pendingId = clean;
       wantPlay = true;
+      recoverCount = 0;
       if (player && ready && clean) {{
         try {{ player.loadVideoById({{ videoId: clean, startSeconds: 0 }}); }} catch (_) {{}}
         ensureAudible();
@@ -212,11 +254,14 @@ pub fn build_yt_player_html(video_id: &str) -> String {
       }}
     }} else if (d.type === "play" && player && ready) {{
       wantPlay = true;
+      recoverCount = 0;
       ensureAudible();
       try {{ player.playVideo(); }} catch (_) {{}}
     }} else if (d.type === "pause" && player && ready) {{
       wantPlay = false;
+      recoverCount = 0;
       if (retryTimer) {{ clearTimeout(retryTimer); retryTimer = null; }}
+      if (pauseRecoverTimer) {{ clearTimeout(pauseRecoverTimer); pauseRecoverTimer = null; }}
       try {{ player.pauseVideo(); }} catch (_) {{}}
     }} else if (d.type === "seek" && player && ready) {{
       try {{

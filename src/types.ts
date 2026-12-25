@@ -102,7 +102,7 @@ export interface SubsonicConfig {
   password: string;
 }
 
-export const APP_VERSION = '0.1.2';
+export const APP_VERSION = '0.2.0';
 
 export type BackgroundStyle =
   | 'silk'
@@ -144,6 +144,7 @@ export interface AppConfig {
   lanTargetPin: string;
   backgroundStyle: BackgroundStyle;
   enableFreeLibraries: boolean;
+  closeToTray: boolean;
 }
 
 export interface LanServerInfo {
@@ -193,6 +194,30 @@ export interface UpdateInfo {
   downloadUrl: string;
   publishedAt?: string | null;
 }
+
+export interface PlayHistoryEntry {
+  track: Track;
+  playCount: number;
+  lastPlayedAt: number;
+}
+
+export interface UserPlaylist {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: number;
+  updatedAt: number;
+  tracks: Track[];
+}
+
+export interface UserLibraryData {
+  playlists: UserPlaylist[];
+  favorites: Track[];
+  history: PlayHistoryEntry[];
+}
+
+export type AppView = 'home' | 'player';
+export type HomeSection = 'home' | 'favorites' | 'playlists' | 'local' | 'settings';
 
 export type SidePanelTab = 'lyrics' | 'queue' | 'spectrum' | 'hidden';
 export type DrawerTab = 'explore' | 'local' | 'subsonic' | 'settings';

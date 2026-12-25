@@ -23,6 +23,42 @@ class AuraBridge(
         AuraPlaybackService.spectrumCallback = { json -> emitEvent("aura-android-spectrum", json) }
         AuraPlaybackService.endedCallback = { emitEvent("aura-android-ended", "{}") }
         AuraCompanionListenerService.companionCallback = { json -> emitEvent("aura-android-companion", json) }
+        AuraPlaybackService.webMediaActionCallback = { action, posMs ->
+            val safe = action.replace("'", "")
+            emitEvent("aura-android-media-action", "{\"action\":\"$safe\",\"positionMs\":$posMs}")
+        }
+    }
+
+    @JavascriptInterface
+    fun syncWebMedia(
+        title: String,
+        artist: String,
+        artworkUrl: String,
+        isPlaying: Boolean,
+        positionMs: Long,
+        durationMs: Long
+    ) {
+        val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+            action = AuraPlaybackService.ACTION_SYNC_WEB_MEDIA
+            putExtra(AuraPlaybackService.EXTRA_WEB_TITLE, title)
+            putExtra(AuraPlaybackService.EXTRA_WEB_ARTIST, artist)
+            putExtra(AuraPlaybackService.EXTRA_WEB_ARTWORK, artworkUrl)
+            putExtra(AuraPlaybackService.EXTRA_WEB_PLAYING, isPlaying)
+            putExtra(AuraPlaybackService.EXTRA_WEB_POS, positionMs)
+            putExtra(AuraPlaybackService.EXTRA_WEB_DUR, durationMs)
+        }
+        AuraPlaybackService.sendCommand(activity, intent)
+    }
+
+    @JavascriptInterface
+    fun stopWebMedia() {
+        val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+            action = AuraPlaybackService.ACTION_STOP_WEB_MEDIA
+        }
+        try {
+            activity.startService(intent)
+        } catch (_: Exception) {
+        }
     }
 
     @JavascriptInterface

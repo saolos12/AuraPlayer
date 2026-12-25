@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import clsx from 'clsx';
-import { BACKGROUND_STYLES, type BackgroundStyle } from '../types';
+import { BACKGROUND_STYLES, type AppView, type BackgroundStyle } from '../types';
 import {
   IconClose,
   IconFullscreen,
+  IconHome,
   IconLibrary,
   IconMaximize,
   IconMiniPlayer,
@@ -15,6 +16,9 @@ interface Props {
   visible: boolean;
   isAndroid: boolean;
   sourceLabel: string;
+  appView: AppView;
+  hasTrack: boolean;
+  onChangeAppView: (v: AppView) => void;
   backgroundStyle: BackgroundStyle;
   onChangeBackgroundStyle: (style: BackgroundStyle) => void;
   companionAvailable: boolean;
@@ -33,6 +37,9 @@ export function TitleBar({
   visible,
   isAndroid,
   sourceLabel,
+  appView,
+  hasTrack,
+  onChangeAppView,
   backgroundStyle,
   onChangeBackgroundStyle,
   companionAvailable,
@@ -91,13 +98,32 @@ export function TitleBar({
           </span>
         </div>
 
+        {appView === 'player' ? (
+          <button
+            onClick={() => onChangeAppView('home')}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-white/82 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            title="Volver a Inicio y Biblioteca"
+          >
+            <IconHome size={14} />
+            <span>Inicio</span>
+          </button>
+        ) : hasTrack ? (
+          <button
+            onClick={() => onChangeAppView('player')}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium bg-white/12 text-white hover:bg-white/18 transition-colors cursor-pointer"
+            title="Abrir reproductor completo"
+          >
+            <span>Reproductor</span>
+          </button>
+        ) : null}
+
         <button
           onClick={onOpenDrawer}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-white/78 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium text-white/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           title="Explorar y Biblioteca (E / Ctrl+K)"
         >
           <IconLibrary size={14} />
-          <span>Biblioteca</span>
+          <span>Panel</span>
         </button>
 
         <div className="relative" ref={bgMenuRef}>

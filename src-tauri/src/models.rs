@@ -186,6 +186,7 @@ pub struct AppConfig {
     pub lan_target_pin: String,
     pub background_style: String,
     pub enable_free_libraries: bool,
+    pub close_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -209,6 +210,7 @@ impl Default for AppConfig {
             lan_target_pin: String::new(),
             background_style: "silk".to_string(),
             enable_free_libraries: false,
+            close_to_tray: !cfg!(target_os = "android"),
         }
     }
 }
@@ -287,4 +289,33 @@ pub struct UpdateInfo {
     pub release_url: String,
     pub download_url: String,
     pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayHistoryEntry {
+    pub track: Track,
+    #[serde(default)]
+    pub play_count: u32,
+    #[serde(default)]
+    pub last_played_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserPlaylist {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserLibraryData {
+    pub playlists: Vec<UserPlaylist>,
+    pub favorites: Vec<Track>,
+    pub history: Vec<PlayHistoryEntry>,
 }
