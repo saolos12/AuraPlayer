@@ -1,0 +1,154 @@
+package com.auraplayer.desktop
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.util.UnstableApi
+
+@UnstableApi
+class AuraBridge(
+    private val activity: MainActivity,
+    private val webView: WebView
+) {
+    init {
+        AuraPlaybackService.stateCallback = { json -> emitEvent("aura-android-state", json) }
+        AuraPlaybackService.spectrumCallback = { json -> emitEvent("aura-android-spectrum", json) }
+        AuraPlaybackService.endedCallback = { emitEvent("aura-android-ended", "{}") }
+        AuraCompanionListenerService.companionCallback = { json -> emitEvent("aura-android-companion", json) }
+    }
+
+    private fun emitEvent(name: String, jsonDetail: String) {
+        val js = "window.dispatchEvent(new CustomEvent('$name',{detail:$jsonDetail}));"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    @JavascriptInterface
+    fun isAndroid(): Boolean = true
+
+    @JavascriptInterface
+    fun playTrack(trackJson: String) {
+        val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+            action = AuraPlaybackService.ACTION_PLAY_JSON
+            putExtra(AuraPlaybackService.EXTRA_TRACK_JSON, trackJson)
+        }
+        AuraPlaybackService.sendCommand(activity, intent)
+    }
+
+    @JavascriptInterface
+    fun togglePlay() {
+        val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+            action = AuraPlaybackService.ACTION_TOGGLE
+        }
+        AuraPlaybackService.sendCommand(activity, intent)
+    }
+
+    @JavascriptInterface
+    fun seek(ms: Long) {
+        val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+            action = AuraPlaybackService.ACTION_SEEK
+            putExtra(AuraPlaybackService.EXTRA_SEEK_MS, ms)
+        }
+        AuraPlaybackService.sendCommand(activity, intent)
+    }
+
+    @JavascriptInterface
+    fun setVolume(vol: Float) {
+        val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+            action = AuraPlaybackService.ACTION_VOLUME
+            putExtra(AuraPlaybackService.EXTRA_VOLUME, vol)
+        }
+        AuraPlaybackService.sendCommand(activity, intent)
+    }
+
+    @JavascriptInterface
+    fun scanLocalAudio(): String {
+        return if (hasAudioPermission()) LocalMediaScanner.scan(activity) else "[]"
+    }
+
+    @JavascriptInterface
+    fun hasAudioPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @JavascriptInterface
+    fun requestAudioPermission() {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(activity, perms, 4701)
+        }
+    }
+
+    @JavascriptInterface
+    fun hasCompanionPermission(): Boolean = AuraCompanionListenerService.isPermissionGranted(activity)
+
+    @JavascriptInterface
+    fun openCompanionSettings() {
+        activity.runOnUiThread {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            activity.startActivity(intent)
+        }
+    }
+
+    @JavascriptInterface
+    fun setCompanionMode(enabled: Boolean) {
+        if (enabled) {
+            val intent = Intent(activity, AuraPlaybackService::class.java).apply {
+                action = AuraPlaybackService.ACTION_STOP
+            }
+            activity.startService(intent)
+        }
+    }
+
+    @JavascriptInterface
+    fun companionControl(action: String, seekMs: Long) {
+        AuraCompanionListenerService.control(action, seekMs)
+    }
+
+    @JavascriptInterface
+    fun getAudioSessionId(): Int = AuraPlaybackService.currentAudioSessionId
+
+    @JavascriptInterface
+    fun getPlaybackState(): String = AuraPlaybackService.lastStateJson
+
+    @JavascriptInterface
+    fun getCompanionState(): String = AuraCompanionListenerService.lastCompanionJson
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) return
+        val allowed = listOf(
+            "https://www.youtube.com/",
+            "https://music.youtube.com/",
+            "https://github.com/saolos12/AuraPlayer",
+            "https://console.cloud.google.com/"
+        )
+        if (allowed.none { trimmed.startsWith(it) }) return
+        activity.runOnUiThread {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+            } catch (_: Exception) {
+                // No browser handler available
+            }
+        }
+    }
+}

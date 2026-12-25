@@ -1,0 +1,45 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Secrets, keystores, env & local user config
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+key.properties
+local.properties
+.env
+.env.*
+config.json
+library.json
+
+# Binaries, packages & logs
+*.apk
+*.apk.idsig
+*.aab
+*.exe
+*.msi
+*.dll
+*.so
+*.log
+
+# Android generated / machine-specific files
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/.kotlin/
+src-tauri/gen/android/.tauri/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/tauri.settings.gradle
+src-tauri/gen/android/app/src/main/jniLibs/
+src-tauri/gen/android/app/src/main/assets/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

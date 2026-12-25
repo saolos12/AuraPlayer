@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+:root {
+  --aura-accent: #d8b98a;
+  --aura-bg: #09090c;
+  --aura-surface: rgba(14, 14, 18, 0.72);
+  --aura-surface-solid: #111116;
+  --aura-border: rgba(255, 255, 255, 0.085);
+  --aura-border-strong: rgba(255, 255, 255, 0.16);
+  --aura-text: #f4f4f6;
+  --aura-muted: rgba(244, 244, 246, 0.62);
+  --aura-subtle: rgba(244, 244, 246, 0.42);
+  --font-display: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
+  --font-body: "DM Sans", "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--aura-bg);
+  color: var(--aura-text);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom hairline scrollbars for lyrics and drawer */
+.aura-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+.aura-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.aura-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.aura-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+.aura-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Range inputs for seek and volume */
+input[type="range"].aura-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].aura-range:focus-visible {
+  outline: 1px solid var(--aura-accent);
+  outline-offset: 4px;
+}
+input[type="range"].aura-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+}
+input[type="range"].aura-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  margin-top: -4px;
+  opacity: 0;
+  transition: opacity 160ms ease, transform 160ms ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+input[type="range"].aura-range:hover::-webkit-slider-thumb,
+input[type="range"].aura-range:focus-visible::-webkit-slider-thumb,
+input[type="range"].aura-range:active::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+.aura-range-always::-webkit-slider-thumb {
+  opacity: 1 !important;
+  width: 10px !important;
+  height: 10px !important;
+  margin-top: -3px !important;
+}
+
+.lyrics-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 14%,
+    rgba(0, 0, 0, 1) 82%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 14%,
+    rgba(0, 0, 0, 1) 82%,
+    transparent 100%
+  );
+}
+
+.selectable {
+  user-select: text;
+}

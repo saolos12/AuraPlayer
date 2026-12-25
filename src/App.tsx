@@ -1,0 +1,1043 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
+import { FluidCanvas } from './components/FluidCanvas';
+import { LibraryDrawer } from './components/LibraryDrawer';
+import { MiniPlayer } from './components/MiniPlayer';
+import { PlayerStage } from './components/PlayerStage';
+import { TitleBar } from './components/TitleBar';
+import { UpdateBanner } from './components/UpdateBanner';
+import { YouTubeEmbedPlayer, type YouTubeCommand } from './components/YouTubeEmbedPlayer';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import {
+  bridgeCheckAppUpdate,
+  bridgeCompanionControl,
+  bridgeGetAndroidCompanionState,
+  bridgeGetAndroidPlaybackState,
+  bridgeGetAudioSessionId,
+  bridgeLanFetchState,
+  bridgeLanSendControl,
+  bridgePlayTrack,
+  bridgeScanAndroidLocal,
+  bridgeSeek,
+  bridgeSetCompanionMode,
+  bridgeSetVolume,
+  bridgeTogglePlay,
+  isAndroidApp,
+} from './platform/bridge';
+import type {
+  AppConfig,
+  ArtworkResolution,
+  BackgroundStyle,
+  CompanionState,
+  LanRemoteState,
+  LyricsPayload,
+  PaletteColors,
+  PlaybackState,
+  RepeatMode,
+  SidePanelTab,
+  SpectrumFrame,
+  Track,
+  UpdateInfo,
+  YtSlotRect,
+} from './types';
+import { DEFAULT_PALETTE } from './types';
+import { friendlyAppName, resolveMediaSrc } from './utils/format';
+
+const DEFAULT_CONFIG: AppConfig = {
+  localFolders: [],
+  subsonic: { url: '', username: '', password: '' },
+  jamendoClientId: '',
+  youtubeApiKey: '',
+  lufsEnabled: true,
+  exclusiveMode: false,
+  ultraHdCovers: true,
+  animatedCovers: true,
+  companionAutoSwitch: false,
+  lyricsOffsetMs: 0,
+  translationLang: 'es',
+  volume: 0.85,
+  lanRemoteEnabled: true,
+  lanPin: '',
+  lanTargetHost: '',
+  lanTargetPin: '',
+  backgroundStyle: 'silk',
+};
+
+const EMPTY_SPECTRUM: SpectrumFrame = {
+  bands: new Array(48).fill(0),
+  bass: 0,
+  mid: 0,
+  treble: 0,
+  energy: 0,
+};
+
+const EMPTY_COMPANION: CompanionState = {
+  available: false,
+  appId: '',
+  title: '',
+  artist: '',
+  album: '',
+  isPlaying: false,
+  positionMs: 0,
+  durationMs: 0,
+  artworkUrl: null,
+};
+
+export default function App() {
+  const isAndroid = useMemo(() => isAndroidApp(), []);
+  const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
+  const [localLibrary, setLocalLibrary] = useState<Track[]>([]);
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [queueIdx, setQueueIdx] = useState<number>(-1);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>('off');
+
+  const [playback, setPlayback] = useState<PlaybackState>({
+    track: null,
+    isPlaying: false,
+    positionMs: 0,
+    durationMs: 0,
+    volume: 0.85,
+    lufsEnabled: true,
+    exclusiveMode: false,
+    companionMode: false,
+    formatInfo: null,
+    buffering: false,
+    error: null,
+  });
+
+  const [companion, setCompanion] = useState<CompanionState>(EMPTY_COMPANION);
+  const [companionMode, setCompanionMode] = useState(false);
+  const [audioSessionId, setAudioSessionId] = useState(0);
+
+  // LAN Remote client state (Android or secondary PC controlling main PC)
+  const [lanRemoteMode, setLanRemoteMode] = useState(false);
+  const [lanRemoteState, setLanRemoteState] = useState<LanRemoteState | null>(null);
+  const [lanError, setLanError] = useState<string | null>(null);
+  const [lanConn, setLanConn] = useState<{ host: string; pin: string }>({ host: '', pin: '' });
+  const [ytCommand, setYtCommand] = useState<YouTubeCommand | null>(null);
+  const [ytActiveVideoId, setYtActiveVideoId] = useState<string | null>(null);
+  const [ytSlotRect, setYtSlotRect] = useState<YtSlotRect | null>(null);
+  const [ytViewMode, setYtViewMode] = useState<'cover' | 'video'>('cover');
+  const ytActiveRef = useRef(false);
+  const ytTriedIdsRef = useRef<Set<string>>(new Set());
+  const ytFallbackQueueRef = useRef<string[]>([]);
+  const ytSearchedFallbackRef = useRef(false);
+
+  const [palette, setPalette] = useState<PaletteColors>(DEFAULT_PALETTE);
+  const [ultraHdArt, setUltraHdArt] = useState<string | null>(null);
+  const [animatedArt, setAnimatedArt] = useState<string | null>(null);
+
+  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsOffsetMs, setLyricsOffsetMs] = useState(0);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translations, setTranslations] = useState<string[]>([]);
+
+  // Default to Portada on mobile, 50/50 Lyrics split on desktop
+  const [panelTab, setPanelTab] = useState<SidePanelTab>(() => (isAndroidApp() ? 'hidden' : 'lyrics'));
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMiniPlayer, setIsMiniPlayer] = useState(false);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('aura_dismissed_update') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const spectrumRef = useRef<SpectrumFrame>(EMPTY_SPECTRUM);
+  const prevWinBoundsRef = useRef<{ w: number; h: number; x: number; y: number } | null>(null);
+  const hideChromeTimerRef = useRef<number | null>(null);
+  const lastMetaKeyRef = useRef<string>('');
+  const queueRef = useRef<Track[]>([]);
+  const queueIdxRef = useRef<number>(-1);
+  const shuffleRef = useRef(false);
+  const repeatRef = useRef<RepeatMode>('off');
+
+  queueRef.current = queue;
+  queueIdxRef.current = queueIdx;
+  shuffleRef.current = shuffle;
+  repeatRef.current = repeat;
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--aura-accent', palette.accentHex);
+  }, [palette.accentHex]);
+
+  // Initial load
+  useEffect(() => {
+    void (async () => {
+      try {
+        const cfg = await invoke<AppConfig>('get_config');
+        setConfig(cfg);
+        setLyricsOffsetMs(cfg.lyricsOffsetMs || 0);
+        setLanConn({ host: cfg.lanTargetHost || '', pin: cfg.lanTargetPin || '' });
+
+        if (isAndroid) {
+          const lib = bridgeScanAndroidLocal();
+          if (lib.length > 0) setLocalLibrary(lib);
+          const pb = bridgeGetAndroidPlaybackState();
+          if (pb) setPlayback(pb);
+          const comp = bridgeGetAndroidCompanionState();
+          if (comp) setCompanion(comp);
+          setAudioSessionId(bridgeGetAudioSessionId());
+        } else {
+          const [lib, pb, comp] = await Promise.all([
+            invoke<Track[]>('get_local_library'),
+            invoke<PlaybackState>('get_playback_state'),
+            invoke<CompanionState>('get_companion_state'),
+          ]);
+          setLocalLibrary(lib);
+          setPlayback(pb);
+          setCompanion(comp);
+        }
+      } catch {
+        // First boot fallback
+      }
+    })();
+  }, [isAndroid]);
+
+  const playTrack = useCallback(
+    async (track: Track, list?: Track[]) => {
+      setCompanionMode(false);
+      setLanRemoteMode(false);
+      if (list && list.length > 0) {
+        setQueue(list);
+        const foundIdx = list.findIndex((x) => x.id === track.id);
+        setQueueIdx(foundIdx >= 0 ? foundIdx : 0);
+      } else if (queueRef.current.length === 0) {
+        setQueue([track]);
+        setQueueIdx(0);
+      }
+      setPlayback((prev) => ({
+        ...prev,
+        track,
+        buffering: true,
+        error: null,
+        companionMode: false,
+        positionMs: 0,
+        durationMs: track.durationMs,
+      }));
+      if (track.source === 'youtube' && track.youtubeVideoId) {
+        ytActiveRef.current = true;
+        ytTriedIdsRef.current = new Set([track.youtubeVideoId]);
+        ytFallbackQueueRef.current = [];
+        ytSearchedFallbackRef.current = false;
+        setYtActiveVideoId(track.youtubeVideoId);
+        if (!isAndroid) {
+          void invoke('set_loopback_active', { enabled: true }).catch(() => {});
+        }
+        setPlayback((prev) => ({
+          ...prev,
+          track,
+          isPlaying: true,
+          buffering: true,
+          error: null,
+          formatInfo: track.formatInfo ?? null,
+        }));
+        return;
+      }
+      ytActiveRef.current = false;
+      setYtActiveVideoId(null);
+      setYtSlotRect(null);
+      if (!isAndroid) {
+        void invoke('set_loopback_active', { enabled: false }).catch(() => {});
+      }
+      try {
+        await bridgePlayTrack(track);
+        if (isAndroid) setAudioSessionId(bridgeGetAudioSessionId());
+      } catch (err) {
+        setPlayback((prev) => ({ ...prev, buffering: false, error: String(err) }));
+      }
+    },
+    [isAndroid]
+  );
+
+  const handleNext = useCallback(() => {
+    if (lanRemoteMode) {
+      void bridgeLanSendControl(lanConn.host, lanConn.pin, 'next').catch(() => {});
+      return;
+    }
+    if (companionMode) {
+      void bridgeCompanionControl('next');
+      return;
+    }
+    const q = queueRef.current;
+    if (q.length === 0) return;
+    let nextIdx = queueIdxRef.current + 1;
+    if (shuffleRef.current && q.length > 1) {
+      do {
+        nextIdx = Math.floor(Math.random() * q.length);
+      } while (nextIdx === queueIdxRef.current);
+    } else if (nextIdx >= q.length) {
+      if (repeatRef.current === 'all') nextIdx = 0;
+      else return;
+    }
+    setQueueIdx(nextIdx);
+    void playTrack(q[nextIdx]);
+  }, [lanRemoteMode, lanConn, companionMode, playTrack]);
+
+  const handlePrev = useCallback(() => {
+    if (lanRemoteMode) {
+      void bridgeLanSendControl(lanConn.host, lanConn.pin, 'prev').catch(() => {});
+      return;
+    }
+    if (companionMode) {
+      void bridgeCompanionControl('prev');
+      return;
+    }
+    if (playback.positionMs > 4000) {
+      void bridgeSeek(0);
+      return;
+    }
+    const q = queueRef.current;
+    if (q.length === 0) return;
+    const prevIdx = queueIdxRef.current > 0 ? queueIdxRef.current - 1 : q.length - 1;
+    setQueueIdx(prevIdx);
+    void playTrack(q[prevIdx]);
+  }, [lanRemoteMode, lanConn, companionMode, playback.positionMs, playTrack]);
+
+  // Listen to native events (desktop Tauri + Android WebView CustomEvents)
+  useEffect(() => {
+    const onAndroidState = (ev: Event) => {
+      if (ytActiveRef.current) return;
+      const detail = (ev as CustomEvent<PlaybackState>).detail;
+      if (detail) setPlayback(detail);
+      setAudioSessionId(bridgeGetAudioSessionId());
+    };
+    const onAndroidSpec = (ev: Event) => {
+      const detail = (ev as CustomEvent<SpectrumFrame>).detail;
+      if (detail) spectrumRef.current = detail;
+    };
+    const onAndroidComp = (ev: Event) => {
+      const detail = (ev as CustomEvent<CompanionState>).detail;
+      if (detail) setCompanion(detail);
+    };
+    const onAndroidEnded = () => {
+      if (repeatRef.current === 'one') {
+        const cur = queueRef.current[queueIdxRef.current];
+        if (cur) {
+          void playTrack(cur);
+          return;
+        }
+      }
+      handleNext();
+    };
+
+    if (isAndroid) {
+      window.addEventListener('aura-android-state', onAndroidState);
+      window.addEventListener('aura-android-spectrum', onAndroidSpec);
+      window.addEventListener('aura-android-companion', onAndroidComp);
+      window.addEventListener('aura-android-ended', onAndroidEnded);
+      return () => {
+        window.removeEventListener('aura-android-state', onAndroidState);
+        window.removeEventListener('aura-android-spectrum', onAndroidSpec);
+        window.removeEventListener('aura-android-companion', onAndroidComp);
+        window.removeEventListener('aura-android-ended', onAndroidEnded);
+      };
+    }
+
+    let unlistenState: (() => void) | undefined;
+    let unlistenSpec: (() => void) | undefined;
+    let unlistenEnd: (() => void) | undefined;
+    let unlistenComp: (() => void) | undefined;
+    let unlistenLanNav: (() => void) | undefined;
+
+    void (async () => {
+      unlistenState = await listen<PlaybackState>('audio:state', (e) => {
+        if (ytActiveRef.current) return;
+        setPlayback(e.payload);
+      });
+      unlistenSpec = await listen<SpectrumFrame>('audio:spectrum', (e) => {
+        spectrumRef.current = e.payload;
+      });
+      unlistenEnd = await listen('audio:track-ended', onAndroidEnded);
+      unlistenComp = await listen<CompanionState>('companion:update', (e) => setCompanion(e.payload));
+      unlistenLanNav = await listen<string>('lan:queue-nav', (e) => {
+        if (e.payload === 'next') handleNext();
+        else if (e.payload === 'prev') handlePrev();
+      });
+    })();
+
+    return () => {
+      unlistenState?.();
+      unlistenSpec?.();
+      unlistenEnd?.();
+      unlistenComp?.();
+      unlistenLanNav?.();
+    };
+  }, [isAndroid, handleNext, handlePrev, playTrack]);
+
+  // Poll PC LAN Remote state when connected
+  useEffect(() => {
+    if (!lanRemoteMode || !lanConn.host) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const st = await bridgeLanFetchState(lanConn.host, lanConn.pin);
+        if (!cancelled) {
+          setLanRemoteState(st);
+          setLanError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setLanError(String(err));
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 550);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [lanRemoteMode, lanConn]);
+
+  const handleCheckUpdate = useCallback(
+    async (manual = false) => {
+      setUpdateChecking(true);
+      if (manual) setUpdateError(null);
+      try {
+        const info = await bridgeCheckAppUpdate(isAndroid);
+        setUpdateInfo(info);
+        setUpdateError(null);
+        if (manual && info.updateAvailable) {
+          setDismissedUpdateVersion('');
+          try {
+            window.localStorage.removeItem('aura_dismissed_update');
+          } catch {
+            // ignore storage failure
+          }
+        }
+      } catch (err) {
+        if (manual) setUpdateError(String(err));
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [isAndroid]
+  );
+
+  // Silently check GitHub Releases for updates 2.5s after launch and every 6 hours.
+  useEffect(() => {
+    const t = window.setTimeout(() => void handleCheckUpdate(false), 2500);
+    const interval = window.setInterval(() => void handleCheckUpdate(false), 6 * 60 * 60 * 1000);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(interval);
+    };
+  }, [handleCheckUpdate]);
+
+  const handleDismissUpdate = useCallback((version: string) => {
+    setDismissedUpdateVersion(version);
+    try {
+      window.localStorage.setItem('aura_dismissed_update', version);
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+
+  const handleSaveConfig = useCallback(async (cfg: AppConfig) => {
+    const saved = await invoke<AppConfig>('save_app_config', { config: cfg });
+    setConfig(saved);
+  }, []);
+
+  const handleChangeBackgroundStyle = useCallback(
+    (style: BackgroundStyle) => {
+      setConfig((prev) => {
+        const next = { ...prev, backgroundStyle: style };
+        void invoke<AppConfig>('save_app_config', { config: next })
+          .then((saved) => setConfig(saved))
+          .catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleConnectLanRemote = useCallback(
+    async (host: string, pin: string) => {
+      setLanError(null);
+      try {
+        ytActiveRef.current = false;
+        const st = await bridgeLanFetchState(host, pin);
+        setLanConn({ host, pin });
+        setLanRemoteState(st);
+        setCompanionMode(false);
+        setLanRemoteMode(true);
+        await handleSaveConfig({ ...config, lanTargetHost: host, lanTargetPin: pin });
+        setDrawerOpen(false);
+      } catch (err) {
+        setLanError(String(err));
+      }
+    },
+    [config, handleSaveConfig]
+  );
+
+  // Determine active display state (LAN Remote > Companion > Local/Streaming)
+  const effectivePb = lanRemoteMode && lanRemoteState ? lanRemoteState.playback : playback;
+  const effectiveComp = lanRemoteMode && lanRemoteState ? lanRemoteState.companion : companion;
+  const effectiveCompMode = lanRemoteMode && lanRemoteState ? lanRemoteState.companionMode : companionMode;
+
+  const activeTitle = effectiveCompMode ? effectiveComp.title : effectivePb.track?.title || '';
+  const activeArtist = effectiveCompMode ? effectiveComp.artist : effectivePb.track?.artist || '';
+  const activeAlbum = effectiveCompMode ? effectiveComp.album : effectivePb.track?.album || '';
+  const activeDurMs = effectiveCompMode
+    ? effectiveComp.durationMs
+    : effectivePb.durationMs || effectivePb.track?.durationMs || 0;
+  const activePosMs = effectiveCompMode ? effectiveComp.positionMs : effectivePb.positionMs;
+  const activePlaying = effectiveCompMode ? effectiveComp.isPlaying : effectivePb.isPlaying;
+  const activeIsLive = !effectiveCompMode && Boolean(effectivePb.track?.isLive);
+  const activeLocalPath = effectiveCompMode || lanRemoteMode ? null : effectivePb.track?.localPath || null;
+  const activeNativeArt = effectiveCompMode ? effectiveComp.artworkUrl || null : effectivePb.track?.artworkUrl || null;
+  const hasTrack = effectiveCompMode ? effectiveComp.available : Boolean(effectivePb.track);
+
+  useEffect(() => {
+    const key = hasTrack
+      ? `${lanRemoteMode ? 'r' : effectiveCompMode ? 'c' : 'i'}|${activeArtist}|${activeTitle}|${activeAlbum}`
+      : '';
+    if (key === lastMetaKeyRef.current) return;
+    lastMetaKeyRef.current = key;
+
+    setUltraHdArt(null);
+    setAnimatedArt(null);
+    setLyrics(null);
+    setTranslations([]);
+    setShowTranslation(false);
+
+    if (!key) {
+      setPalette(DEFAULT_PALETTE);
+      return;
+    }
+
+    let cancelled = false;
+    setLyricsLoading(true);
+
+    void invoke<ArtworkResolution>('resolve_artwork', {
+      title: activeTitle,
+      artist: activeArtist,
+      artworkUrl: activeNativeArt,
+      localPath: activeLocalPath,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setPalette(res.palette);
+        if (res.ultraHdUrl) setUltraHdArt(res.ultraHdUrl);
+        if (res.animatedUrl) setAnimatedArt(res.animatedUrl);
+      })
+      .catch(() => {});
+
+    if (!activeIsLive) {
+      void invoke<LyricsPayload | null>('get_lyrics', {
+        title: activeTitle,
+        artist: activeArtist,
+        album: activeAlbum,
+        durationMs: activeDurMs,
+        localPath: activeLocalPath,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setLyrics(res);
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setLyricsLoading(false);
+            // Warm lyrics-cache for the next track in queue so skip/auto-advance feels instant.
+            const nextTrack = queueRef.current[queueIdxRef.current + 1];
+            if (nextTrack && !nextTrack.isLive && nextTrack.title.trim()) {
+              void invoke('get_lyrics', {
+                title: nextTrack.title,
+                artist: nextTrack.artist,
+                album: nextTrack.album,
+                durationMs: nextTrack.durationMs,
+                localPath: nextTrack.localPath || null,
+              }).catch(() => {});
+            }
+          }
+        });
+    } else {
+      setLyricsLoading(false);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasTrack, lanRemoteMode, effectiveCompMode, activeTitle, activeArtist, activeAlbum, activeDurMs, activeLocalPath, activeNativeArt, activeIsLive]);
+
+  // Smooth position interpolation for companion / LAN remote modes
+  const [interpPosMs, setInterpPosMs] = useState(0);
+  useEffect(() => {
+    const needsInterp = effectiveCompMode || lanRemoteMode;
+    if (!needsInterp || !activePlaying) {
+      setInterpPosMs(activePosMs);
+      return;
+    }
+    const base = activePosMs;
+    const started = performance.now();
+    setInterpPosMs(base);
+    const id = window.setInterval(() => {
+      setInterpPosMs(Math.min(activeDurMs || Number.MAX_SAFE_INTEGER, base + (performance.now() - started)));
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [effectiveCompMode, lanRemoteMode, activePlaying, activePosMs, activeDurMs]);
+
+  const displayedPosMs = effectiveCompMode || lanRemoteMode ? interpPosMs : activePosMs;
+
+  useEffect(() => {
+    if (isAndroid || !isFullscreen) {
+      setChromeVisible(true);
+      if (hideChromeTimerRef.current) window.clearTimeout(hideChromeTimerRef.current);
+      return;
+    }
+    const bump = () => {
+      setChromeVisible(true);
+      if (hideChromeTimerRef.current) window.clearTimeout(hideChromeTimerRef.current);
+      hideChromeTimerRef.current = window.setTimeout(() => setChromeVisible(false), 3800);
+    };
+    bump();
+    window.addEventListener('pointermove', bump);
+    return () => {
+      window.removeEventListener('pointermove', bump);
+      if (hideChromeTimerRef.current) window.clearTimeout(hideChromeTimerRef.current);
+    };
+  }, [isAndroid, isFullscreen]);
+
+  const handleTogglePlay = useCallback(() => {
+    if (lanRemoteMode) {
+      void bridgeLanSendControl(lanConn.host, lanConn.pin, 'toggle').catch(() => {});
+    } else if (companionMode) {
+      void bridgeCompanionControl('toggle');
+    } else if (playback.track?.source === 'youtube') {
+      const next = !playback.isPlaying;
+      setYtCommand({ type: next ? 'play' : 'pause', nonce: Date.now() });
+      setPlayback((prev) => ({ ...prev, isPlaying: next }));
+    } else if (playback.track) {
+      void bridgeTogglePlay(playback.isPlaying);
+    } else if (localLibrary.length > 0) {
+      void playTrack(localLibrary[0], localLibrary);
+    } else {
+      setDrawerOpen(true);
+    }
+  }, [lanRemoteMode, lanConn, companionMode, playback.track, playback.isPlaying, localLibrary, playTrack]);
+
+  const handleSeek = useCallback(
+    (ms: number) => {
+      const clamped = Math.max(0, Math.min(activeDurMs || ms, Math.round(ms)));
+      if (lanRemoteMode) {
+        void bridgeLanSendControl(lanConn.host, lanConn.pin, 'seek', clamped).catch(() => {});
+      } else if (companionMode) {
+        void bridgeCompanionControl('seek', clamped);
+      } else if (playback.track?.source === 'youtube') {
+        setYtCommand({ type: 'seek', value: clamped, nonce: Date.now() });
+        setPlayback((prev) => ({ ...prev, positionMs: clamped }));
+      } else {
+        void bridgeSeek(clamped);
+      }
+    },
+    [lanRemoteMode, lanConn, companionMode, activeDurMs, playback.track?.source]
+  );
+
+  const handleVolume = useCallback(
+    (v: number) => {
+      const clamped = Math.max(0, Math.min(1, v));
+      if (lanRemoteMode) {
+        void bridgeLanSendControl(lanConn.host, lanConn.pin, 'volume', clamped).catch(() => {});
+        return;
+      }
+      setPlayback((prev) => ({ ...prev, volume: clamped }));
+      if (ytActiveRef.current) {
+        setYtCommand({ type: 'volume', value: clamped, nonce: Date.now() });
+        return;
+      }
+      void bridgeSetVolume(clamped);
+    },
+    [lanRemoteMode, lanConn]
+  );
+
+  const handleToggleLufs = useCallback(() => {
+    const next = !playback.lufsEnabled;
+    setPlayback((prev) => ({ ...prev, lufsEnabled: next }));
+    void invoke('set_lufs', { enabled: next });
+  }, [playback.lufsEnabled]);
+
+  const handleToggleCompanionMode = useCallback((enabled: boolean) => {
+    if (enabled) {
+      ytActiveRef.current = false;
+      setYtActiveVideoId(null);
+      setYtSlotRect(null);
+    }
+    setLanRemoteMode(false);
+    setCompanionMode(enabled);
+    void bridgeSetCompanionMode(enabled);
+  }, []);
+
+  const handleOpenYouTubeCompanion = useCallback(
+    async (videoId: string) => {
+      const url = `https://music.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      try {
+        await invoke('open_external_url', { url });
+      } catch {
+        window.open(url, '_blank', 'noreferrer');
+      }
+      handleToggleCompanionMode(true);
+    },
+    [handleToggleCompanionMode]
+  );
+
+  const handleYouTubeError = useCallback(
+    async (msg: string, code: number) => {
+      const curTrack = playback.track;
+      if ((code === 101 || code === 150) && curTrack && ytTriedIdsRef.current.size < 3) {
+        let nextId = ytFallbackQueueRef.current.shift();
+        if (!nextId && !ytSearchedFallbackRef.current) {
+          ytSearchedFallbackRef.current = true;
+          try {
+            const ids = await invoke<string[]>('youtube_fallback_ids', {
+              artist: curTrack.artist,
+              title: curTrack.title,
+              excludeId: ytActiveVideoId || curTrack.youtubeVideoId || '',
+            });
+            const fresh = ids.filter((id) => !ytTriedIdsRef.current.has(id));
+            ytFallbackQueueRef.current = fresh;
+            nextId = ytFallbackQueueRef.current.shift();
+          } catch {
+            // Fall through to error message
+          }
+        }
+        if (nextId) {
+          ytTriedIdsRef.current.add(nextId);
+          setYtActiveVideoId(nextId);
+          setPlayback((prev) => ({ ...prev, error: null, buffering: true, isPlaying: true }));
+          return;
+        }
+      }
+      setPlayback((prev) => ({
+        ...prev,
+        error: `${msg} Pulsa «Portada» arriba para abrirla en YouTube Music con portada y letras aquí.`,
+        isPlaying: false,
+        buffering: false,
+      }));
+    },
+    [playback.track, ytActiveVideoId]
+  );
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (isAndroid || isMiniPlayer) return;
+    const win = getCurrentWindow();
+    const cur = await win.isFullscreen();
+    await win.setFullscreen(!cur);
+    setIsFullscreen(!cur);
+  }, [isAndroid, isMiniPlayer]);
+
+  const handleToggleMiniPlayer = useCallback(async () => {
+    if (isAndroid) return;
+    const win = getCurrentWindow();
+    if (!isMiniPlayer) {
+      if (isFullscreen) {
+        await win.setFullscreen(false);
+        setIsFullscreen(false);
+      }
+      if (await win.isMaximized()) {
+        await win.unmaximize();
+      }
+      const size = await win.outerSize();
+      const pos = await win.outerPosition();
+      const dpr = window.devicePixelRatio || 1;
+      prevWinBoundsRef.current = {
+        w: size.width / dpr,
+        h: size.height / dpr,
+        x: pos.x / dpr,
+        y: pos.y / dpr,
+      };
+      setDrawerOpen(false);
+      setIsMiniPlayer(true);
+      await win.setAlwaysOnTop(true);
+      await win.setSize(new LogicalSize(420, 112));
+    } else {
+      setIsMiniPlayer(false);
+      await win.setAlwaysOnTop(false);
+      const prev = prevWinBoundsRef.current;
+      await win.setSize(new LogicalSize(prev ? Math.max(820, prev.w) : 1380, prev ? Math.max(540, prev.h) : 860));
+      if (prev) {
+        await win.setPosition(new LogicalPosition(prev.x, prev.y));
+      }
+    }
+  }, [isAndroid, isMiniPlayer, isFullscreen]);
+
+  const handleToggleTranslation = useCallback(async () => {
+    if (!lyrics?.synced) return;
+    if (showTranslation) {
+      setShowTranslation(false);
+      return;
+    }
+    setShowTranslation(true);
+    if (translations.length > 0 || translating) return;
+    const texts = lyrics.lines.filter((l) => !l.isInterlude).map((l) => l.text);
+    if (texts.length === 0) return;
+    setTranslating(true);
+    try {
+      const tr = await invoke<string[]>('translate_lyrics_lines', {
+        lines: texts,
+        targetLang: config.translationLang || 'es',
+      });
+      setTranslations(tr);
+    } finally {
+      setTranslating(false);
+    }
+  }, [lyrics, showTranslation, translations.length, translating, config.translationLang]);
+
+  useKeyboardShortcuts({
+    onTogglePlay: handleTogglePlay,
+    onToggleLyrics: () => setPanelTab((p) => (p === 'lyrics' ? 'hidden' : 'lyrics')),
+    onToggleQueue: () => setPanelTab((p) => (p === 'queue' ? 'hidden' : 'queue')),
+    onToggleSpectrum: () => setPanelTab((p) => (p === 'spectrum' ? 'hidden' : 'spectrum')),
+    onToggleDrawer: () => setDrawerOpen((o) => !o),
+    onToggleFullscreen: () => void handleToggleFullscreen(),
+    onToggleMiniPlayer: () => void handleToggleMiniPlayer(),
+    onSeekRelative: (d) => handleSeek(displayedPosMs + d),
+    onVolumeRelative: (d) => handleVolume(effectivePb.volume + d),
+    onEscape: () => {
+      if (drawerOpen) setDrawerOpen(false);
+      else if (isFullscreen) void handleToggleFullscreen();
+    },
+  });
+
+  const artworkSrc = useMemo(() => resolveMediaSrc(ultraHdArt || activeNativeArt), [ultraHdArt, activeNativeArt]);
+  const animatedSrc = useMemo(
+    () => (config.animatedCovers ? resolveMediaSrc(animatedArt || effectivePb.track?.animatedArtworkUrl) : null),
+    [config.animatedCovers, animatedArt, effectivePb.track?.animatedArtworkUrl]
+  );
+
+  const currentLyricText = useMemo(() => {
+    if (!lyrics?.synced || !lyrics.lines.length) return '';
+    const eff = displayedPosMs + lyricsOffsetMs;
+    let found = '';
+    for (const l of lyrics.lines) {
+      if (eff >= l.startMs) found = l.isInterlude ? 'Instrumental' : l.text;
+      else break;
+    }
+    return found;
+  }, [lyrics, displayedPosMs, lyricsOffsetMs]);
+
+  const companionAppName = friendlyAppName(effectiveComp.appId);
+  const sourceLabel = lanRemoteMode
+    ? 'PC Remoto'
+    : effectiveCompMode
+    ? `Acompañando ${companionAppName}`
+    : effectivePb.track?.providerLabel || '';
+
+  const backgroundStyle: BackgroundStyle = config.backgroundStyle || 'silk';
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#09090c]">
+      <FluidCanvas
+        palette={palette}
+        isPlaying={activePlaying}
+        spectrumRef={spectrumRef}
+        backgroundStyle={backgroundStyle}
+      />
+
+      {!isAndroid && isMiniPlayer ? (
+        <MiniPlayer
+          title={activeTitle}
+          artist={activeArtist}
+          artworkSrc={artworkSrc}
+          currentLyric={currentLyricText}
+          isPlaying={activePlaying}
+          progress={activeDurMs > 0 ? displayedPosMs / activeDurMs : 0}
+          onTogglePlay={handleTogglePlay}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onExpand={() => void handleToggleMiniPlayer()}
+        />
+      ) : (
+        <>
+          <TitleBar
+            visible={chromeVisible}
+            isAndroid={isAndroid}
+            sourceLabel={sourceLabel}
+            backgroundStyle={backgroundStyle}
+            onChangeBackgroundStyle={handleChangeBackgroundStyle}
+            companionAvailable={effectiveComp.available}
+            companionAppName={companionAppName}
+            companionMode={effectiveCompMode}
+            lanRemoteMode={lanRemoteMode}
+            onToggleCompanion={() => handleToggleCompanionMode(!companionMode)}
+            onExitLanRemote={() => setLanRemoteMode(false)}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
+            onToggleFullscreen={() => void handleToggleFullscreen()}
+            isFullscreen={isFullscreen}
+          />
+
+          <PlayerStage
+            title={activeTitle}
+            artist={activeArtist}
+            album={activeAlbum}
+            artworkSrc={artworkSrc}
+            animatedSrc={animatedSrc}
+            isLive={activeIsLive}
+            isPlaying={activePlaying}
+            buffering={effectivePb.buffering}
+            error={lanRemoteMode ? lanError : effectivePb.error}
+            positionMs={displayedPosMs}
+            durationMs={activeDurMs}
+            volume={effectivePb.volume}
+            shuffle={shuffle}
+            repeat={repeat}
+            lufsEnabled={effectivePb.lufsEnabled}
+            exclusiveMode={config.exclusiveMode}
+            companionMode={effectiveCompMode}
+            companionAppName={companionAppName}
+            lanRemoteMode={lanRemoteMode}
+            isAndroid={isAndroid}
+            audioSessionId={audioSessionId}
+            formatInfo={effectivePb.formatInfo || effectivePb.track?.formatInfo}
+            deepColorRgb={palette.colors[1]}
+            accentHex={palette.accentHex}
+            panelTab={panelTab}
+            onChangePanel={setPanelTab}
+            onTogglePlay={handleTogglePlay}
+            onPrev={handlePrev}
+            onNext={handleNext}
+            onSeek={handleSeek}
+            onVolume={handleVolume}
+            onToggleShuffle={() => setShuffle((s) => !s)}
+            onCycleRepeat={() => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
+            onToggleLufs={handleToggleLufs}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            lyrics={lyrics}
+            lyricsLoading={lyricsLoading}
+            lyricsOffsetMs={lyricsOffsetMs}
+            onChangeLyricsOffset={(d) => setLyricsOffsetMs((o) => o + d)}
+            onResetLyricsOffset={() => setLyricsOffsetMs(0)}
+            showTranslation={showTranslation}
+            translating={translating}
+            translations={translations}
+            onToggleTranslation={() => void handleToggleTranslation()}
+            queue={queue}
+            currentQueueIndex={queueIdx}
+            onPlayQueueAt={(idx) => {
+              const t = queue[idx];
+              if (t) {
+                setQueueIdx(idx);
+                void playTrack(t);
+              }
+            }}
+            onMoveQueue={(from, to) => {
+              if (to < 0 || to >= queue.length) return;
+              const copy = [...queue];
+              const [moved] = copy.splice(from, 1);
+              copy.splice(to, 0, moved);
+              setQueue(copy);
+              if (queueIdx === from) setQueueIdx(to);
+              else if (from < queueIdx && to >= queueIdx) setQueueIdx(queueIdx - 1);
+              else if (from > queueIdx && to <= queueIdx) setQueueIdx(queueIdx + 1);
+            }}
+            onRemoveQueue={(idx) => {
+              const copy = queue.filter((_, i) => i !== idx);
+              setQueue(copy);
+              if (idx < queueIdx) setQueueIdx(queueIdx - 1);
+              else if (idx === queueIdx) setQueueIdx(-1);
+            }}
+            onClearQueue={() => {
+              setQueue([]);
+              setQueueIdx(-1);
+            }}
+            spectrumRef={spectrumRef}
+            hasTrack={hasTrack}
+            currentTrack={effectivePb.track}
+            isYouTubeTrack={
+              !lanRemoteMode &&
+              !companionMode &&
+              playback.track?.source === 'youtube' &&
+              Boolean(ytActiveVideoId || playback.track?.youtubeVideoId)
+            }
+            ytViewMode={ytViewMode}
+            onSelectCoverMode={() => setYtViewMode('cover')}
+            onSelectVideoMode={() => setYtViewMode('video')}
+            onYtSlotRectChange={setYtSlotRect}
+          />
+
+          <LibraryDrawer
+            isOpen={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            isAndroid={isAndroid}
+            config={config}
+            onSaveConfig={handleSaveConfig}
+            localLibrary={localLibrary}
+            onRefreshLocalLibrary={setLocalLibrary}
+            companion={companion}
+            companionMode={companionMode}
+            onToggleCompanionMode={handleToggleCompanionMode}
+            lanRemoteMode={lanRemoteMode}
+            lanError={lanError}
+            onConnectLanRemote={(h, p) => void handleConnectLanRemote(h, p)}
+            onDisconnectLanRemote={() => setLanRemoteMode(false)}
+            onPlayTrack={(t, list) => {
+              void playTrack(t, list);
+              setDrawerOpen(false);
+            }}
+            onEnqueueTrack={(t) => setQueue((q) => [...q, t])}
+            onChangeBackgroundStyle={handleChangeBackgroundStyle}
+            updateInfo={updateInfo}
+            updateChecking={updateChecking}
+            updateError={updateError}
+            onCheckUpdate={() => void handleCheckUpdate(true)}
+          />
+
+          {updateInfo?.updateAvailable && dismissedUpdateVersion !== updateInfo.latestVersion && (
+            <UpdateBanner
+              info={updateInfo}
+              isAndroid={isAndroid}
+              onDismiss={() => handleDismissUpdate(updateInfo.latestVersion)}
+            />
+          )}
+
+          {!lanRemoteMode && !companionMode && playback.track?.source === 'youtube' && (ytActiveVideoId || playback.track.youtubeVideoId) && (
+            <YouTubeEmbedPlayer
+              videoId={ytActiveVideoId || playback.track.youtubeVideoId!}
+              command={ytCommand}
+              volume={playback.volume}
+              visible={ytViewMode === 'video' && !drawerOpen}
+              targetRect={ytSlotRect}
+              onProgress={(pos, dur) => {
+                setPlayback((prev) =>
+                  prev.track?.source === 'youtube'
+                    ? { ...prev, positionMs: pos, durationMs: dur > 0 ? dur : prev.durationMs }
+                    : prev
+                );
+              }}
+              onPlayingChange={(playing) => {
+                setPlayback((prev) =>
+                  prev.track?.source === 'youtube' ? { ...prev, isPlaying: playing } : prev
+                );
+              }}
+              onBufferingChange={(buffering) => {
+                setPlayback((prev) =>
+                  prev.track?.source === 'youtube' ? { ...prev, buffering } : prev
+                );
+              }}
+              onEnded={() => {
+                if (repeatRef.current === 'one' && playback.track) {
+                  setYtCommand({ type: 'seek', value: 0, nonce: Date.now() });
+                  setTimeout(() => setYtCommand({ type: 'play', nonce: Date.now() }), 60);
+                  setPlayback((prev) => ({ ...prev, isPlaying: true, positionMs: 0 }));
+                } else {
+                  handleNext();
+                }
+              }}
+              onError={(msg, code) => void handleYouTubeError(msg, code)}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
