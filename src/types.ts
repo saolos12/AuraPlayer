@@ -102,6 +102,8 @@ export interface SubsonicConfig {
   password: string;
 }
 
+export const APP_VERSION = '0.1.1';
+
 export type BackgroundStyle =
   | 'silk'
   | 'magma'
@@ -141,6 +143,7 @@ export interface AppConfig {
   lanTargetHost: string;
   lanTargetPin: string;
   backgroundStyle: BackgroundStyle;
+  enableFreeLibraries: boolean;
 }
 
 export interface LanServerInfo {

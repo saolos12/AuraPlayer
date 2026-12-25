@@ -185,6 +185,7 @@ pub struct AppConfig {
     pub lan_target_host: String,
     pub lan_target_pin: String,
     pub background_style: String,
+    pub enable_free_libraries: bool,
 }
 
 impl Default for AppConfig {
@@ -207,6 +208,7 @@ impl Default for AppConfig {
             lan_target_host: String::new(),
             lan_target_pin: String::new(),
             background_style: "silk".to_string(),
+            enable_free_libraries: false,
         }
     }
 }

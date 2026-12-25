@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import clsx from 'clsx';
 import {
+  APP_VERSION,
   BACKGROUND_STYLES,
   type AppConfig,
   type BackgroundStyle,
@@ -50,6 +51,8 @@ interface Props {
   updateChecking: boolean;
   updateError: string | null;
   onCheckUpdate: () => void;
+  onOpenApiKeyOnboarding: () => void;
+  feedRefreshKey: number;
 }
 
 const SOURCE_FILTERS: { id: 'all' | TrackSource; label: string }[] = [
@@ -83,6 +86,8 @@ export function LibraryDrawer({
   updateChecking,
   updateError,
   onCheckUpdate,
+  onOpenApiKeyOnboarding,
+  feedRefreshKey,
 }: Props) {
   const [tab, setTab] = useState<DrawerTab>('explore');
   const [query, setQuery] = useState('');
@@ -130,11 +135,25 @@ export function LibraryDrawer({
   }, [isOpen, tab, isAndroid]);
 
   useEffect(() => {
+    if (!config.enableFreeLibraries && filter !== 'all' && filter !== 'youtube') {
+      setFilter('all');
+    }
+  }, [config.enableFreeLibraries, filter]);
+
+  useEffect(() => {
     if (isOpen && tab === 'explore' && feedTracks.length === 0 && !loadingFeed) {
       void loadFeatured();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, tab]);
+
+  useEffect(() => {
+    if (feedRefreshKey > 0) {
+      setTab('explore');
+      void loadFeatured();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedRefreshKey]);
 
   const loadFeatured = async () => {
     setLoadingFeed(true);
@@ -335,7 +354,11 @@ export function LibraryDrawer({
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Buscar en Audius, Archive FLAC, Radio Browser y Jamendo..."
+                  placeholder={
+                    config.enableFreeLibraries
+                      ? 'Buscar en YouTube y bibliotecas abiertas...'
+                      : 'Buscar canciones o artistas en YouTube...'
+                  }
                   className="w-full h-9 pl-9 pr-20 rounded-lg bg-white/[0.06] border border-white/[0.09] text-[13px] text-white placeholder:text-white/38 focus:outline-none focus:border-white/25"
                 />
                 <button
@@ -346,28 +369,30 @@ export function LibraryDrawer({
                 </button>
               </form>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {SOURCE_FILTERS.map((sf) => (
-                  <button
-                    key={sf.id}
-                    onClick={() => setFilter(sf.id)}
-                    className={clsx(
-                      'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer',
-                      filter === sf.id
-                        ? 'bg-white text-black'
-                        : 'bg-white/[0.06] text-white/62 hover:text-white hover:bg-white/12'
-                    )}
-                  >
-                    {sf.label}
-                  </button>
-                ))}
-              </div>
+              {config.enableFreeLibraries && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {SOURCE_FILTERS.map((sf) => (
+                    <button
+                      key={sf.id}
+                      onClick={() => setFilter(sf.id)}
+                      className={clsx(
+                        'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer',
+                        filter === sf.id
+                          ? 'bg-white text-black'
+                          : 'bg-white/[0.06] text-white/62 hover:text-white hover:bg-white/12'
+                      )}
+                    >
+                      {sf.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {statuses.length > 0 && (
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-white/48">
                   {statuses.map((s) => (
                     <span key={s.provider} title={s.error || undefined}>
-                      {s.provider}: {s.error ? (s.error.includes('Client ID') ? 'opcional' : 'error') : `${s.count}`}
+                      {s.provider}: {s.error ? (s.error.includes('Client ID') ? 'opcional' : s.error.includes('Configura') ? 'sin clave' : 'error') : `${s.count}`}
                     </span>
                   ))}
                 </div>
@@ -401,18 +426,26 @@ export function LibraryDrawer({
 
               {loadingFeed ? (
                 <div className="py-12 text-center text-[13px] text-white/50">
-                  Consultando catálogos abiertos...
+                  {config.enableFreeLibraries ? 'Consultando catálogos...' : 'Consultando YouTube...'}
                 </div>
-              ) : filter === 'youtube' && !config.youtubeApiKey.trim() ? (
-                <div className="py-10 px-4 text-center flex flex-col items-center gap-3">
-                  <p className="text-[13px] text-white/75 max-w-xs leading-relaxed">
-                    Añade tu API Key gratuita de <strong>YouTube Data API v3</strong> en Ajustes para buscar y reproducir música oficial dentro de AuraPlayer.
+              ) : (!config.enableFreeLibraries || filter === 'youtube') && !config.youtubeApiKey.trim() ? (
+                <div className="py-10 px-4 text-center flex flex-col items-center gap-3 rounded-xl bg-white/[0.03] border border-white/[0.07]">
+                  <p className="text-[13px] text-white/80 max-w-xs leading-relaxed">
+                    Configura tu API Key gratuita de <strong>YouTube Data API v3</strong> para buscar y reproducir música en AuraPlayer.
                   </p>
                   <button
-                    onClick={() => setTab('settings')}
-                    className="px-3.5 py-1.5 rounded-lg bg-white text-black text-[12px] font-semibold hover:bg-white/90 cursor-pointer"
+                    type="button"
+                    onClick={onOpenApiKeyOnboarding}
+                    className="px-4 py-2 rounded-lg bg-white text-black text-[12.5px] font-semibold hover:bg-white/90 cursor-pointer"
                   >
-                    Configurar en Ajustes
+                    Generar / pegar API Key
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('settings')}
+                    className="text-[11.5px] text-white/55 hover:text-white underline underline-offset-2 cursor-pointer"
+                  >
+                    Activar bibliotecas gratuitas opcionales
                   </button>
                 </div>
               ) : !archiveTracks && filteredFeed.length === 0 ? (
@@ -800,45 +833,67 @@ export function LibraryDrawer({
                       Guardar
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void bridgeOpenExternalUrl(
-                        'https://github.com/saolos12/AuraPlayer/blob/main/docs/YOUTUBE_API_KEY_TUTORIAL.md'
-                      ).catch(() => {})
-                    }
-                    className="self-start text-[11.5px] text-white/70 hover:text-white underline underline-offset-2 cursor-pointer mt-0.5"
-                  >
-                    Ver tutorial paso a paso
-                  </button>
-                </div>
-
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[13px] font-medium text-white">Client ID de Jamendo (opcional)</span>
-                  <span className="text-[11px] text-white/48">
-                    Añade un Client ID gratuito de devportal.jamendo.com para sumar Jamendo a Explorar.
-                  </span>
-                  <div className="flex gap-2">
-                    <input
-                      value={jamendoId}
-                      onChange={(e) => setJamendoId(e.target.value)}
-                      placeholder="Ej. 56d30c95"
-                      className="flex-1 h-9 px-3 rounded-lg bg-white/[0.06] border border-white/[0.09] text-[13px] text-white placeholder:text-white/35 selectable"
-                    />
+                  <div className="flex flex-wrap items-center gap-3 mt-0.5">
                     <button
-                      onClick={() => void onSaveConfig({ ...config, jamendoClientId: jamendoId.trim() })}
-                      className="px-3 rounded-lg bg-white/14 hover:bg-white/22 text-[12px] font-medium text-white cursor-pointer"
+                      type="button"
+                      onClick={onOpenApiKeyOnboarding}
+                      className="text-[11.5px] text-white/85 hover:text-white underline underline-offset-2 cursor-pointer"
                     >
-                      Guardar
+                      Abrir asistente interactivo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void bridgeOpenExternalUrl(
+                          'https://github.com/saolos12/AuraPlayer/blob/main/docs/YOUTUBE_API_KEY_TUTORIAL.md'
+                        ).catch(() => {})
+                      }
+                      className="text-[11.5px] text-white/60 hover:text-white underline underline-offset-2 cursor-pointer"
+                    >
+                      Ver tutorial paso a paso
                     </button>
                   </div>
-                </label>
+                </div>
+
+                <div className="pt-2 border-t border-white/[0.07]">
+                  <ToggleRow
+                    label="Bibliotecas abiertas gratuitas (opcional)"
+                    desc="Habilita Audius, Internet Archive FLAC, Radio Browser y Jamendo en Explorar."
+                    checked={Boolean(config.enableFreeLibraries)}
+                    onChange={(v) => {
+                      void onSaveConfig({ ...config, enableFreeLibraries: v }).then(() => void loadFeatured());
+                    }}
+                  />
+                </div>
+
+                {config.enableFreeLibraries && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-[13px] font-medium text-white">Client ID de Jamendo (opcional)</span>
+                    <span className="text-[11px] text-white/48">
+                      Añade un Client ID gratuito de devportal.jamendo.com para sumar Jamendo a Explorar.
+                    </span>
+                    <div className="flex gap-2">
+                      <input
+                        value={jamendoId}
+                        onChange={(e) => setJamendoId(e.target.value)}
+                        placeholder="Ej. 56d30c95"
+                        className="flex-1 h-9 px-3 rounded-lg bg-white/[0.06] border border-white/[0.09] text-[13px] text-white placeholder:text-white/35 selectable"
+                      />
+                      <button
+                        onClick={() => void onSaveConfig({ ...config, jamendoClientId: jamendoId.trim() })}
+                        className="px-3 rounded-lg bg-white/14 hover:bg-white/22 text-[12px] font-medium text-white cursor-pointer"
+                      >
+                        Guardar
+                      </button>
+                    </div>
+                  </label>
+                )}
 
                 <div className="pt-3 mt-1 border-t border-white/[0.07] flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[13px] font-medium text-white">Actualizaciones</span>
                     <span className="text-[11.5px] text-white/55 tabular-nums">
-                      v{updateInfo?.currentVersion || '0.1.0'}
+                      v{updateInfo?.currentVersion || APP_VERSION}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

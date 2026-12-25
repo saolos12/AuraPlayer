@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
+import { ApiKeyOnboardingModal } from './components/ApiKeyOnboardingModal';
 import { FluidCanvas } from './components/FluidCanvas';
 import { LibraryDrawer } from './components/LibraryDrawer';
 import { MiniPlayer } from './components/MiniPlayer';
@@ -63,6 +64,7 @@ const DEFAULT_CONFIG: AppConfig = {
   lanTargetHost: '',
   lanTargetPin: '',
   backgroundStyle: 'silk',
+  enableFreeLibraries: false,
 };
 
 const EMPTY_SPECTRUM: SpectrumFrame = {
@@ -146,6 +148,8 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [feedRefreshKey, setFeedRefreshKey] = useState(0);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string>(() => {
     try {
       return window.localStorage.getItem('aura_dismissed_update') || '';
@@ -180,6 +184,9 @@ export default function App() {
         setConfig(cfg);
         setLyricsOffsetMs(cfg.lyricsOffsetMs || 0);
         setLanConn({ host: cfg.lanTargetHost || '', pin: cfg.lanTargetPin || '' });
+        if (!cfg.youtubeApiKey || !cfg.youtubeApiKey.trim()) {
+          setOnboardingOpen(true);
+        }
 
         if (isAndroid) {
           const lib = bridgeScanAndroidLocal();
@@ -990,6 +997,25 @@ export default function App() {
             updateChecking={updateChecking}
             updateError={updateError}
             onCheckUpdate={() => void handleCheckUpdate(true)}
+            onOpenApiKeyOnboarding={() => {
+              setDrawerOpen(false);
+              setOnboardingOpen(true);
+            }}
+            feedRefreshKey={feedRefreshKey}
+          />
+
+          <ApiKeyOnboardingModal
+            isOpen={onboardingOpen}
+            initialKey={config.youtubeApiKey || ''}
+            onSaveApiKey={async (key) => {
+              await handleSaveConfig({ ...config, youtubeApiKey: key });
+            }}
+            onSuccess={() => {
+              setOnboardingOpen(false);
+              setDrawerOpen(true);
+              setFeedRefreshKey((k) => k + 1);
+            }}
+            onSkip={() => setOnboardingOpen(false)}
           />
 
           {updateInfo?.updateAvailable && dismissedUpdateVersion !== updateInfo.latestVersion && (

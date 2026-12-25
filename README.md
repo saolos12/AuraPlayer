@@ -11,8 +11,8 @@ Tanto en **Windows** como en **Android**, AuraPlayer consulta automáticamente l
 ## Características principales
 - **8 fondos WebGL2 reactivos a la portada:** `Seda`, `Magma`, `Cristal`, `Aurora`, `Nebulosa`, `Océano`, `Eclipse` y `Terciopelo`, con extracción real de 4 colores, fase monotónica sin saltos y transición suave (`~0.65 s`).
 - **Letras sincronizadas a 60 fps:** soporte `LRC`/`ELRC` (palabra por palabra), traducción bajo demanda, ajuste fino `±0.1 s`, relojes rápidos (`50 ms` PC, `60 ms` Android, `80 ms` YouTube), búsqueda paralela en `LRCLIB` por duración y precarga de la siguiente pista.
-- **Fuentes abiertas sin anuncios:** biblioteca local Hi-Res (`FLAC`, `WAV`, `ALAC`, `MP3`, `AAC`, `OGG`), `Audius`, `Internet Archive` (FLAC), `Radio Browser`, `OpenSubsonic` (`Navidrome` / `Jellyfin`) y `Jamendo` opcional.
-- **YouTube oficial embebido:** búsqueda mediante tu propia API Key gratuita de **YouTube Data API v3** y reproductor oficial `IFrame` con toggle interno **`[ Portada | Video ]`**.
+- **YouTube como catálogo principal (asistente interactivo al iniciar):** si aún no configuraste tu API Key gratuita de **YouTube Data API v3**, AuraPlayer abre un asistente paso a paso con enlace directo a Google Cloud y campo enfocado al volver. Reproduce con el `IFrame` oficial y toggle interno **`[ Portada | Video ]`**.
+- **Bibliotecas abiertas gratuitas (opcionales):** desactivadas por defecto para mantener el foco en YouTube; puedes activarlas en **Biblioteca → Ajustes → Bibliotecas abiertas gratuitas** (`Audius`, `Internet Archive` FLAC, `Radio Browser` y `Jamendo` opcional). También incluye biblioteca local Hi-Res (`FLAC`, `WAV`, `ALAC`, `MP3`, `AAC`, `OGG`) y `OpenSubsonic` (`Navidrome` / `Jellyfin`).
 - **Modo Acompañante & Control Remoto LAN:** detección de reproducción externa (`SMTC` + `WASAPI Loopback FFT` en PC; `NotificationListenerService` + `AudioEffect` compatible con DSP externos en Android) y control por Wi-Fi con PIN de 4 dígitos.
 
 ## Configurar YouTube (tutorial paso a paso)
