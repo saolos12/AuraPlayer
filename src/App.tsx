@@ -162,6 +162,11 @@ export default function App() {
   const prevWinBoundsRef = useRef<{ w: number; h: number; x: number; y: number } | null>(null);
   const hideChromeTimerRef = useRef<number | null>(null);
   const lastMetaKeyRef = useRef<string>('');
+  const metaReqIdRef = useRef<number>(0);
+  const activeDurMsRef = useRef<number>(0);
+  const activeNativeArtRef = useRef<string | null>(null);
+  const activeLocalPathRef = useRef<string | null>(null);
+  const activeIsLiveRef = useRef<boolean>(false);
   const queueRef = useRef<Track[]>([]);
   const queueIdxRef = useRef<number>(-1);
   const shuffleRef = useRef(false);
@@ -192,7 +197,17 @@ export default function App() {
           const lib = bridgeScanAndroidLocal();
           if (lib.length > 0) setLocalLibrary(lib);
           const pb = bridgeGetAndroidPlaybackState();
-          if (pb) setPlayback(pb);
+          if (pb) {
+            setPlayback({
+              ...pb,
+              volume: Number.isFinite(pb.volume) ? pb.volume : cfg.volume || 0.85,
+            });
+          } else {
+            setPlayback((prev) => ({
+              ...prev,
+              volume: Number.isFinite(cfg.volume) ? cfg.volume : 0.85,
+            }));
+          }
           const comp = bridgeGetAndroidCompanionState();
           if (comp) setCompanion(comp);
           setAudioSessionId(bridgeGetAudioSessionId());
@@ -503,14 +518,22 @@ export default function App() {
   const activeIsLive = !effectiveCompMode && Boolean(effectivePb.track?.isLive);
   const activeLocalPath = effectiveCompMode || lanRemoteMode ? null : effectivePb.track?.localPath || null;
   const activeNativeArt = effectiveCompMode ? effectiveComp.artworkUrl || null : effectivePb.track?.artworkUrl || null;
+  const activeTrackId = effectiveCompMode ? effectiveComp.appId : effectivePb.track?.id || '';
   const hasTrack = effectiveCompMode ? effectiveComp.available : Boolean(effectivePb.track);
 
+  activeDurMsRef.current = activeDurMs;
+  activeNativeArtRef.current = activeNativeArt;
+  activeLocalPathRef.current = activeLocalPath;
+  activeIsLiveRef.current = activeIsLive;
+
+  const metaKey = hasTrack
+    ? `${lanRemoteMode ? 'r' : effectiveCompMode ? 'c' : 'i'}|${activeTrackId}|${activeArtist}|${activeTitle}|${activeAlbum}`
+    : '';
+
   useEffect(() => {
-    const key = hasTrack
-      ? `${lanRemoteMode ? 'r' : effectiveCompMode ? 'c' : 'i'}|${activeArtist}|${activeTitle}|${activeAlbum}`
-      : '';
-    if (key === lastMetaKeyRef.current) return;
-    lastMetaKeyRef.current = key;
+    if (metaKey === lastMetaKeyRef.current) return;
+    lastMetaKeyRef.current = metaKey;
+    const reqId = ++metaReqIdRef.current;
 
     setUltraHdArt(null);
     setAnimatedArt(null);
@@ -518,42 +541,46 @@ export default function App() {
     setTranslations([]);
     setShowTranslation(false);
 
-    if (!key) {
+    if (!metaKey) {
       setPalette(DEFAULT_PALETTE);
+      setLyricsLoading(false);
       return;
     }
 
-    let cancelled = false;
     setLyricsLoading(true);
+    const nativeArt = activeNativeArtRef.current;
+    const localPath = activeLocalPathRef.current;
+    const durMs = activeDurMsRef.current;
+    const isLive = activeIsLiveRef.current;
 
     void invoke<ArtworkResolution>('resolve_artwork', {
       title: activeTitle,
       artist: activeArtist,
-      artworkUrl: activeNativeArt,
-      localPath: activeLocalPath,
+      artworkUrl: nativeArt,
+      localPath,
     })
       .then((res) => {
-        if (cancelled) return;
+        if (reqId !== metaReqIdRef.current) return;
         setPalette(res.palette);
         if (res.ultraHdUrl) setUltraHdArt(res.ultraHdUrl);
         if (res.animatedUrl) setAnimatedArt(res.animatedUrl);
       })
       .catch(() => {});
 
-    if (!activeIsLive) {
+    if (!isLive) {
       void invoke<LyricsPayload | null>('get_lyrics', {
         title: activeTitle,
         artist: activeArtist,
         album: activeAlbum,
-        durationMs: activeDurMs,
-        localPath: activeLocalPath,
+        durationMs: durMs,
+        localPath,
       })
         .then((res) => {
-          if (cancelled) return;
+          if (reqId !== metaReqIdRef.current) return;
           setLyrics(res);
         })
         .finally(() => {
-          if (!cancelled) {
+          if (reqId === metaReqIdRef.current) {
             setLyricsLoading(false);
             // Warm lyrics-cache for the next track in queue so skip/auto-advance feels instant.
             const nextTrack = queueRef.current[queueIdxRef.current + 1];
@@ -571,11 +598,7 @@ export default function App() {
     } else {
       setLyricsLoading(false);
     }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [hasTrack, lanRemoteMode, effectiveCompMode, activeTitle, activeArtist, activeAlbum, activeDurMs, activeLocalPath, activeNativeArt, activeIsLive]);
+  }, [metaKey, activeTitle, activeArtist, activeAlbum]);
 
   // Smooth position interpolation for companion / LAN remote modes
   const [interpPosMs, setInterpPosMs] = useState(0);
@@ -1030,7 +1053,13 @@ export default function App() {
             <YouTubeEmbedPlayer
               videoId={ytActiveVideoId || playback.track.youtubeVideoId!}
               command={ytCommand}
-              volume={playback.volume}
+              volume={
+                isAndroid
+                  ? 1
+                  : Number.isFinite(playback.volume)
+                  ? playback.volume
+                  : config.volume || 0.85
+              }
               visible={ytViewMode === 'video' && !drawerOpen}
               targetRect={ytSlotRect}
               onProgress={(pos, dur) => {

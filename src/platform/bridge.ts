@@ -18,6 +18,7 @@ interface AuraAndroidBridge {
   getPlaybackState: () => string;
   getCompanionState: () => string;
   openExternalUrl?: (url: string) => void;
+  logInfo?: (msg: string) => void;
 }
 
 function getAndroidBridge(): AuraAndroidBridge | null {
@@ -127,7 +128,11 @@ export function bridgeGetAndroidPlaybackState(): PlaybackState | null {
   const android = getAndroidBridge();
   if (!android) return null;
   try {
-    return JSON.parse(android.getPlaybackState()) as PlaybackState;
+    const parsed = JSON.parse(android.getPlaybackState()) as Partial<PlaybackState>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.volume !== 'number' || !Number.isFinite(parsed.volume)) {
+      return null;
+    }
+    return parsed as PlaybackState;
   } catch {
     return null;
   }
@@ -137,7 +142,11 @@ export function bridgeGetAndroidCompanionState(): CompanionState | null {
   const android = getAndroidBridge();
   if (!android) return null;
   try {
-    return JSON.parse(android.getCompanionState()) as CompanionState;
+    const parsed = JSON.parse(android.getCompanionState()) as Partial<CompanionState>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.available !== 'boolean') {
+      return null;
+    }
+    return parsed as CompanionState;
   } catch {
     return null;
   }
@@ -177,4 +186,8 @@ export async function bridgeOpenExternalUrl(url: string): Promise<void> {
     return;
   }
   await invoke('open_external_url', { url });
+}
+
+export function bridgeLogInfo(msg: string): void {
+  getAndroidBridge()?.logInfo?.(msg);
 }

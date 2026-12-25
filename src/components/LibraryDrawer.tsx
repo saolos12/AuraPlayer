@@ -305,7 +305,12 @@ export function LibraryDrawer({
         aria-label="Cerrar biblioteca"
       />
 
-      <aside className="relative z-10 w-full max-w-[540px] h-full bg-[#0f0f14] border-r border-white/[0.09] flex flex-col shadow-2xl">
+      <aside
+        className={clsx(
+          'relative z-10 w-full max-w-[540px] h-full bg-[#0f0f14] border-r border-white/[0.09] flex flex-col shadow-2xl',
+          isAndroid && 'pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
+        )}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-white/[0.07]">
           <h2 className="font-display text-[17px] font-semibold tracking-tight text-white">

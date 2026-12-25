@@ -177,19 +177,73 @@ pub fn ensure_readable_accent_hex(rgb: [f32; 3]) -> String {
     )
 }
 
+fn norm_tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2 || (t.len() == 1 && t.chars().next().is_some_and(|ch| ch.is_alphanumeric())))
+        .map(|t| t.to_string())
+        .collect()
+}
+
+fn norm_compact(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn matches_itunes_track(query_title: &str, query_artist: &str, result_track: &str, result_artist: &str) -> bool {
+    let qt = norm_compact(query_title);
+    let rt = norm_compact(result_track);
+    if qt.is_empty() || rt.is_empty() {
+        return false;
+    }
+    let qa = norm_compact(query_artist);
+    let ra = norm_compact(result_artist);
+    let artist_ok = qa.is_empty()
+        || ra.is_empty()
+        || ra.contains(&qa)
+        || qa.contains(&ra)
+        || {
+            let qa_toks = norm_tokens(query_artist);
+            let ra_toks = norm_tokens(result_artist);
+            !qa_toks.is_empty() && qa_toks.iter().any(|t| t.len() >= 3 && ra_toks.contains(t))
+        };
+
+    if rt == qt || rt.contains(&qt) || qt.contains(&rt) {
+        return artist_ok;
+    }
+
+    let qt_toks = norm_tokens(query_title);
+    let rt_toks = norm_tokens(result_track);
+    if qt_toks.is_empty() || rt_toks.is_empty() {
+        return false;
+    }
+    let overlap = qt_toks.iter().filter(|t| rt_toks.contains(t)).count();
+    artist_ok && overlap * 2 >= qt_toks.len()
+}
+
 async fn lookup_itunes_uhd(title: &str, artist: &str) -> Option<String> {
     let term = format!("{artist} {title}");
     if term.trim().is_empty() {
         return None;
     }
     let url = format!(
-        "https://itunes.apple.com/search?media=music&entity=song&limit=3&term={}",
+        "https://itunes.apple.com/search?media=music&entity=song&limit=6&term={}",
         urlencoding::encode(term.trim())
     );
     let resp = client().ok()?.get(&url).send().await.ok()?;
     let json: Value = resp.json().await.ok()?;
-    let first = json.get("results")?.as_array()?.first()?;
-    let art100 = first.get("artworkUrl100")?.as_str()?;
+    let arr = json.get("results")?.as_array()?;
+    let matched = arr.iter().find(|item| {
+        let rt = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+        let ra = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+        matches_itunes_track(title, artist, rt, ra)
+    })?;
+    let art100 = matched.get("artworkUrl100")?.as_str()?;
     Some(art100.replace("100x100bb", "3000x3000bb"))
 }
 
@@ -246,7 +300,7 @@ pub async fn resolve_artwork_and_palette(
     // 1. Resolve Ultra-HD album cover first so palette matches the ACTUAL displayed cover art.
     let mut ultra_hd_url: Option<String> = None;
     if ultra_hd_enabled && !title.trim().is_empty() {
-        let dir = sub_cache_dir("art-meta");
+        let dir = sub_cache_dir("art-meta-v2");
         let meta_file = dir.join(format!("{}.txt", cache_key(&format!("{artist}||{title}"))));
         if let Ok(cached) = fs::read_to_string(&meta_file) {
             let trimmed = cached.trim();
@@ -338,5 +392,27 @@ mod tests {
         let b = u8::from_str_radix(&hex[5..7], 16).unwrap() as f32 / 255.0;
         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         assert!(lum >= 0.45, "accent luminance too dark: {lum}");
+    }
+
+    #[test]
+    fn rejects_unrelated_itunes_cover_matches() {
+        assert!(!matches_itunes_track(
+            "Exit",
+            "YoungBoy Never Broke Again",
+            "150 Bands",
+            "HUGEL, YoungBoy Never Broke Again & Arya XO"
+        ));
+        assert!(matches_itunes_track(
+            "Exit",
+            "YoungBoy Never Broke Again",
+            "Exit",
+            "YoungBoy Never Broke Again"
+        ));
+        assert!(matches_itunes_track(
+            "Instant Crush",
+            "Daft Punk",
+            "Instant Crush (feat. Julian Casablancas)",
+            "Daft Punk"
+        ));
     }
 }

@@ -89,7 +89,10 @@ pub fn build_yt_player_html(video_id: &str) -> String {
   var player = null;
   var ready = false;
   var pendingId = initialId;
-  var pendingVolume = 85;
+  var pendingVolume = 100;
+  var wantPlay = true;
+  var retryTimer = null;
+  var lastDiagAt = 0;
   var timer = null;
 
   function post(msg) {{
@@ -99,12 +102,42 @@ pub fn build_yt_player_html(video_id: &str) -> String {
     }} catch (_) {{}}
   }}
 
+  function ensureAudible() {{
+    if (!player || !ready || !wantPlay) return;
+    var targetVol = isFinite(pendingVolume) && pendingVolume > 0 ? pendingVolume : 100;
+    try {{
+      if (player.isMuted && player.isMuted()) player.unMute();
+    }} catch (_) {{}}
+    try {{
+      if (player.getVolume && player.getVolume() < 1) {{
+        player.setVolume(targetVol);
+      }}
+    }} catch (_) {{}}
+  }}
+
+  function postDiag(stateVal) {{
+    if (!player) return;
+    try {{
+      var st = (typeof stateVal === "number") ? stateVal : (player.getPlayerState ? player.getPlayerState() : -99);
+      var mu = player.isMuted ? player.isMuted() : "?";
+      var vl = player.getVolume ? player.getVolume() : "?";
+      var ct = player.getCurrentTime ? Math.round(player.getCurrentTime() * 10) / 10 : 0;
+      post({{ type: "diag", state: st, muted: mu, vol: vl, t: ct }});
+    }} catch (_) {{}}
+  }}
+
   function emitProgress() {{
     if (!player || !ready) return;
+    ensureAudible();
     try {{
       var cur = player.getCurrentTime ? player.getCurrentTime() : 0;
       var dur = player.getDuration ? player.getDuration() : 0;
       post({{ type: "progress", positionMs: Math.round(cur * 1000), durationMs: Math.round(dur * 1000) }});
+      var now = Date.now();
+      if (now - lastDiagAt >= 2000) {{
+        lastDiagAt = now;
+        postDiag();
+      }}
     }} catch (_) {{}}
   }}
 
@@ -121,6 +154,7 @@ pub fn build_yt_player_html(video_id: &str) -> String {
       host: "https://www.youtube.com",
       playerVars: {{
         autoplay: 1,
+        mute: 0,
         controls: 0,
         disablekb: 1,
         fs: 0,
@@ -133,14 +167,28 @@ pub fn build_yt_player_html(video_id: &str) -> String {
       events: {{
         onReady: function() {{
           ready = true;
+          ensureAudible();
           try {{ player.setVolume(pendingVolume); }} catch (_) {{}}
-          try {{ if (pendingId) player.playVideo(); }} catch (_) {{}}
+          try {{ if (pendingId && wantPlay) player.playVideo(); }} catch (_) {{}}
           startProgress();
           post({{ type: "ready" }});
+          emitProgress();
         }},
         onStateChange: function(e) {{
+          if (e.data === 1 || e.data === 3) ensureAudible();
+          postDiag(e.data);
           post({{ type: "state", state: e.data }});
-          if (e.data === 1 || e.data === 2) emitProgress();
+          if (e.data === 1 || e.data === 2) {{
+            if (retryTimer) {{ clearTimeout(retryTimer); retryTimer = null; }}
+            emitProgress();
+          }}
+          if ((e.data === 5 || e.data === -1) && wantPlay) {{
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = setTimeout(function() {{
+              if (!player || !ready || !wantPlay) return;
+              try {{ ensureAudible(); player.playVideo(); }} catch (_) {{}}
+            }}, 180);
+          }}
           if (e.data === 0) post({{ type: "ended" }});
         }},
         onError: function(e) {{
@@ -156,12 +204,19 @@ pub fn build_yt_player_html(video_id: &str) -> String {
     if (d.type === "load" && typeof d.videoId === "string") {{
       var clean = d.videoId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20);
       pendingId = clean;
+      wantPlay = true;
       if (player && ready && clean) {{
-        try {{ player.loadVideoById(clean); }} catch (_) {{}}
+        try {{ player.loadVideoById({{ videoId: clean, startSeconds: 0 }}); }} catch (_) {{}}
+        ensureAudible();
+        try {{ player.playVideo(); }} catch (_) {{}}
       }}
     }} else if (d.type === "play" && player && ready) {{
+      wantPlay = true;
+      ensureAudible();
       try {{ player.playVideo(); }} catch (_) {{}}
     }} else if (d.type === "pause" && player && ready) {{
+      wantPlay = false;
+      if (retryTimer) {{ clearTimeout(retryTimer); retryTimer = null; }}
       try {{ player.pauseVideo(); }} catch (_) {{}}
     }} else if (d.type === "seek" && player && ready) {{
       try {{
@@ -169,10 +224,16 @@ pub fn build_yt_player_html(video_id: &str) -> String {
         emitProgress();
       }} catch (_) {{}}
     }} else if (d.type === "volume") {{
-      var v = Math.round(Math.max(0, Math.min(1, Number(d.value))) * 100);
-      pendingVolume = v;
-      if (player && ready) {{
-        try {{ player.setVolume(v); }} catch (_) {{}}
+      var rawV = Number(d.value);
+      if (isFinite(rawV)) {{
+        var v = Math.round(Math.max(0, Math.min(1, rawV)) * 100);
+        pendingVolume = v;
+        if (player && ready) {{
+          try {{
+            if (v > 0 && player.isMuted && player.isMuted()) player.unMute();
+            player.setVolume(v);
+          }} catch (_) {{}}
+        }}
       }}
     }}
   }});

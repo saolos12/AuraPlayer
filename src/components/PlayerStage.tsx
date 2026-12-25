@@ -340,7 +340,8 @@ export function PlayerStage(props: Props) {
             <div
               ref={coverSlotDesktopRef}
               className={clsx(
-                'relative overflow-hidden bg-white/[0.04] transition-all duration-300 ease-out',
+                'relative z-10 overflow-hidden transition-all duration-300 ease-out',
+                isVideoVisible ? 'bg-transparent' : 'bg-[#0d0d12]',
                 isVideoVisible
                   ? 'aspect-video rounded-[16px] w-[min(460px,40vw)] max-w-full'
                   : panelOpen
@@ -661,7 +662,8 @@ export function PlayerStage(props: Props) {
             ref={coverSlotMobileRef}
             onClick={() => panelOpen && onChangePanel('hidden')}
             className={clsx(
-              'relative overflow-hidden bg-white/[0.04] shrink-0 transition-all duration-400 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              'relative z-10 overflow-hidden shrink-0 transition-all duration-400 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              isVideoVisible ? 'bg-transparent' : 'bg-[#0d0d12]',
               panelOpen
                 ? 'w-12 h-12 rounded-lg cursor-pointer'
                 : isVideoVisible

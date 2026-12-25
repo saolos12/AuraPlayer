@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { bridgeLogInfo } from '../platform/bridge';
 import type { YtSlotRect } from '../types';
 
 export interface YouTubeCommand {
@@ -58,6 +59,10 @@ export function YouTubeEmbedPlayer({
   const initialVideoRef = useRef(videoId);
   const readyRef = useRef(false);
   const loadedVideoRef = useRef(videoId);
+  const videoIdRef = useRef(videoId);
+  const volumeRef = useRef(volume);
+  videoIdRef.current = videoId;
+  volumeRef.current = volume;
 
   const callbacksRef = useRef({ onProgress, onPlayingChange, onBufferingChange, onEnded, onError });
   callbacksRef.current = { onProgress, onPlayingChange, onBufferingChange, onEnded, onError };
@@ -78,16 +83,26 @@ export function YouTubeEmbedPlayer({
             positionMs?: number;
             durationMs?: number;
             code?: number;
+            muted?: boolean | string;
+            vol?: number | string;
+            t?: number;
           }
         | undefined;
       if (!d || d.source !== 'aura-yt') return;
 
+      if (d.type === 'diag') {
+        bridgeLogInfo(`state=${d.state ?? '?'} muted=${d.muted ?? '?'} vol=${d.vol ?? '?'} t=${d.t ?? 0}`);
+        return;
+      }
+
       if (d.type === 'ready') {
         readyRef.current = true;
-        sendMsg({ type: 'volume', value: volume });
-        if (loadedVideoRef.current !== videoId) {
-          loadedVideoRef.current = videoId;
-          sendMsg({ type: 'load', videoId });
+        sendMsg({ type: 'volume', value: volumeRef.current });
+        if (loadedVideoRef.current !== videoIdRef.current) {
+          loadedVideoRef.current = videoIdRef.current;
+          sendMsg({ type: 'load', videoId: videoIdRef.current });
+        } else {
+          sendMsg({ type: 'play' });
         }
       } else if (d.type === 'progress') {
         callbacksRef.current.onProgress(d.positionMs ?? 0, d.durationMs ?? 0);
@@ -116,7 +131,7 @@ export function YouTubeEmbedPlayer({
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [videoId, volume]);
+  }, []);
 
   useEffect(() => {
     if (!readyRef.current || loadedVideoRef.current === videoId) return;
@@ -130,31 +145,38 @@ export function YouTubeEmbedPlayer({
   }, [command]);
 
   const hasRect = Boolean(targetRect && targetRect.width >= 100 && targetRect.height >= 100);
-  const style: React.CSSProperties = hasRect
-    ? {
-        top: targetRect!.top,
-        left: targetRect!.left,
-        width: targetRect!.width,
-        height: targetRect!.height,
-        borderRadius: targetRect!.borderRadius,
-        zIndex: visible ? 20 : 5,
-        opacity: visible ? 1 : 0,
-        pointerEvents: visible ? 'auto' : 'none',
-      }
-    : {
-        top: 90,
-        left: 48,
-        width: 220,
-        height: 200,
-        borderRadius: 18,
-        zIndex: 5,
-        opacity: 0,
-        pointerEvents: 'none',
-      };
+  // Only resize to the active slot when Video mode is visible; keep hidden iframe at a stable
+  // 240x180 box so switching Portada <-> Letras on Android never disrupts YouTube playback.
+  const style: React.CSSProperties =
+    visible && hasRect
+      ? {
+          top: targetRect!.top,
+          left: targetRect!.left,
+          width: targetRect!.width,
+          height: targetRect!.height,
+          borderRadius: targetRect!.borderRadius,
+          zIndex: 20,
+          opacity: 1,
+          pointerEvents: 'auto',
+        }
+      : {
+          top: 90,
+          left: 48,
+          width: 240,
+          height: 180,
+          borderRadius: 16,
+          zIndex: 5,
+          opacity: 0.004,
+          pointerEvents: 'none',
+        };
 
   return (
     <div
-      className="fixed overflow-hidden bg-black transition-[top,left,width,height,border-radius,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-[0_24px_60px_-18px_rgba(0,0,0,0.75)]"
+      className={
+        visible
+          ? 'fixed overflow-hidden bg-black transition-[top,left,width,height,border-radius,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-[0_24px_60px_-18px_rgba(0,0,0,0.75)]'
+          : 'fixed overflow-hidden bg-transparent transition-[top,left,width,height,border-radius,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+      }
       style={style}
       aria-hidden={!visible}
     >

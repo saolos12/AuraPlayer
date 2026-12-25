@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
@@ -22,6 +23,11 @@ class AuraBridge(
         AuraPlaybackService.spectrumCallback = { json -> emitEvent("aura-android-spectrum", json) }
         AuraPlaybackService.endedCallback = { emitEvent("aura-android-ended", "{}") }
         AuraCompanionListenerService.companionCallback = { json -> emitEvent("aura-android-companion", json) }
+    }
+
+    @JavascriptInterface
+    fun logInfo(msg: String) {
+        Log.i("AuraYT", msg.take(300))
     }
 
     private fun emitEvent(name: String, jsonDetail: String) {
