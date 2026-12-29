@@ -78,6 +78,9 @@ pub fn create_playlist(
         created_at: now_ms,
         updated_at: now_ms,
         tracks: Vec::new(),
+        cover_url: None,
+        source_playlist_id: None,
+        source_label: None,
     };
     data.playlists.insert(0, pl.clone());
     Ok(pl)
@@ -140,6 +143,158 @@ pub fn remove_track_from_playlist(
     pl.tracks.retain(|t| t.id != track_id);
     pl.updated_at = now_ms;
     Ok(())
+}
+
+pub fn import_external_playlist(
+    data: &mut UserLibraryData,
+    name: &str,
+    description: &str,
+    cover_url: Option<String>,
+    source_playlist_id: &str,
+    source_label: &str,
+    tracks: Vec<Track>,
+    now_ms: u64,
+) -> Result<(UserPlaylist, usize), String> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return Err("El nombre de la playlist no puede estar vacío.".to_string());
+    }
+    let clean_source_id = source_playlist_id.trim();
+    if !clean_source_id.is_empty() {
+        if let Some(existing) = data
+            .playlists
+            .iter_mut()
+            .find(|p| p.source_playlist_id.as_deref() == Some(clean_source_id))
+        {
+            let mut added = 0usize;
+            for t in tracks {
+                if !existing.tracks.iter().any(|x| x.id == t.id) {
+                    existing.tracks.push(t);
+                    added += 1;
+                }
+            }
+            if cover_url.is_some() {
+                existing.cover_url = cover_url;
+            }
+            existing.source_label = Some(source_label.to_string());
+            existing.updated_at = now_ms;
+            return Ok((existing.clone(), added));
+        }
+    }
+
+    let id = format!("pl-{now_ms}-{:04x}", rand::random::<u16>());
+    let mut deduped: Vec<Track> = Vec::new();
+    for t in tracks {
+        if !deduped.iter().any(|x| x.id == t.id) {
+            deduped.push(t);
+        }
+    }
+    let added = deduped.len();
+    let fallback_cover = cover_url.or_else(|| deduped.first().and_then(|t| t.artwork_url.clone()));
+    let pl = UserPlaylist {
+        id,
+        name: clean_name.chars().take(80).collect(),
+        description: description.trim().chars().take(240).collect(),
+        created_at: now_ms,
+        updated_at: now_ms,
+        tracks: deduped,
+        cover_url: fallback_cover,
+        source_playlist_id: if clean_source_id.is_empty() {
+            None
+        } else {
+            Some(clean_source_id.to_string())
+        },
+        source_label: Some(source_label.to_string()),
+    };
+    data.playlists.insert(0, pl.clone());
+    Ok((pl, added))
+}
+
+pub fn refresh_external_playlist(
+    data: &mut UserLibraryData,
+    playlist_id: &str,
+    tracks: Vec<Track>,
+    cover_url: Option<String>,
+    now_ms: u64,
+) -> Result<usize, String> {
+    let Some(pl) = data.playlists.iter_mut().find(|p| p.id == playlist_id) else {
+        return Err("Playlist no encontrada.".to_string());
+    };
+    let mut added = 0usize;
+    for t in tracks {
+        if !pl.tracks.iter().any(|x| x.id == t.id) {
+            pl.tracks.push(t);
+            added += 1;
+        }
+    }
+    if cover_url.is_some() {
+        pl.cover_url = cover_url;
+    }
+    pl.updated_at = now_ms;
+    Ok(added)
+}
+
+pub fn add_tracks_to_playlist(
+    data: &mut UserLibraryData,
+    playlist_id: &str,
+    tracks: Vec<Track>,
+    now_ms: u64,
+) -> Result<usize, String> {
+    let Some(pl) = data.playlists.iter_mut().find(|p| p.id == playlist_id) else {
+        return Err("Playlist no encontrada.".to_string());
+    };
+    let mut added = 0usize;
+    for t in tracks {
+        if !pl.tracks.iter().any(|x| x.id == t.id) {
+            if pl.cover_url.is_none() && t.artwork_url.is_some() {
+                pl.cover_url = t.artwork_url.clone();
+            }
+            pl.tracks.push(t);
+            added += 1;
+        }
+    }
+    if added > 0 {
+        pl.updated_at = now_ms;
+    }
+    Ok(added)
+}
+
+/// Computes up to `limit` top seed artists weighted by play counts, recency, and favorites.
+pub fn top_seed_artists(data: &UserLibraryData, limit: usize) -> Vec<String> {
+    use std::collections::HashMap;
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut scores: HashMap<String, (String, u32)> = HashMap::new();
+    let add_score = |scores: &mut HashMap<String, (String, u32)>, raw: &str, pts: u32| {
+        let name = raw.trim();
+        let lower = name.to_lowercase();
+        if name.is_empty()
+            || matches!(
+                lower.as_str(),
+                "youtube" | "youtube music" | "desconocido" | "unknown" | "varios artistas"
+            )
+        {
+            return;
+        }
+        let entry = scores
+            .entry(lower)
+            .or_insert_with(|| (name.to_string(), 0));
+        entry.1 = entry.1.saturating_add(pts);
+    };
+
+    for (idx, entry) in data.history.iter().enumerate() {
+        let recency_bonus = if idx < 10 { 2 } else { 0 };
+        let pts = entry.play_count.saturating_mul(3).saturating_add(recency_bonus);
+        add_score(&mut scores, &entry.track.artist, pts);
+    }
+    for fav in &data.favorites {
+        add_score(&mut scores, &fav.artist, 4);
+    }
+
+    let mut ranked: Vec<(String, u32)> = scores.into_values().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().take(limit).map(|(n, _)| n).collect()
 }
 
 #[cfg(test)]
@@ -205,5 +360,86 @@ mod tests {
 
         delete_playlist(&mut data, &pl.id).unwrap();
         assert!(data.playlists.is_empty());
+    }
+
+    #[test]
+    fn imports_and_refreshes_external_playlists_without_duplicates() {
+        let mut data = UserLibraryData::default();
+        let (pl, added) = import_external_playlist(
+            &mut data,
+            "Nectar",
+            "Joji",
+            Some("https://img/cover.jpg".to_string()),
+            "OLAK5uy_test123",
+            "YouTube Music",
+            vec![sample_track("a", "Ew"), sample_track("b", "MODUS"), sample_track("a", "Ew")],
+            1000,
+        )
+        .unwrap();
+        assert_eq!(added, 2);
+        assert_eq!(data.playlists.len(), 1);
+        assert_eq!(pl.source_playlist_id.as_deref(), Some("OLAK5uy_test123"));
+        assert_eq!(pl.cover_url.as_deref(), Some("https://img/cover.jpg"));
+
+        // Re-importing same source playlist appends only new tracks.
+        let (_, added2) = import_external_playlist(
+            &mut data,
+            "Nectar",
+            "Joji",
+            Some("https://img/cover2.jpg".to_string()),
+            "OLAK5uy_test123",
+            "YouTube Music",
+            vec![sample_track("b", "MODUS"), sample_track("c", "Tick Tock")],
+            2000,
+        )
+        .unwrap();
+        assert_eq!(added2, 1);
+        assert_eq!(data.playlists.len(), 1);
+        assert_eq!(data.playlists[0].tracks.len(), 3);
+        assert_eq!(data.playlists[0].updated_at, 2000);
+
+        // Refresh appends newly discovered tracks.
+        let added3 = refresh_external_playlist(
+            &mut data,
+            &pl.id,
+            vec![sample_track("c", "Tick Tock"), sample_track("d", "Daylight")],
+            None,
+            3000,
+        )
+        .unwrap();
+        assert_eq!(added3, 1);
+        assert_eq!(data.playlists[0].tracks.len(), 4);
+        assert_eq!(data.playlists[0].cover_url.as_deref(), Some("https://img/cover2.jpg"));
+    }
+
+    #[test]
+    fn computes_top_seed_artists_and_bulk_adds_tracks() {
+        let mut data = UserLibraryData::default();
+        let mut t1 = sample_track("1", "Slow Dancing");
+        t1.artist = "Joji".to_string();
+        t1.artwork_url = Some("https://img/joji.jpg".to_string());
+        let mut t2 = sample_track("2", "Nights");
+        t2.artist = "Frank Ocean".to_string();
+        let mut t3 = sample_track("3", "Glimpse of Us");
+        t3.artist = "Joji".to_string();
+        let mut t_noise = sample_track("4", "Noise");
+        t_noise.artist = "YouTube".to_string();
+
+        record_play(&mut data, t1.clone(), 3000);
+        record_play(&mut data, t1.clone(), 3100);
+        record_play(&mut data, t2.clone(), 2000);
+        record_play(&mut data, t_noise, 1000);
+        toggle_favorite(&mut data, t3.clone());
+
+        let seeds = top_seed_artists(&data, 2);
+        assert_eq!(seeds, vec!["Joji".to_string(), "Frank Ocean".to_string()]);
+
+        let pl = create_playlist(&mut data, "Mix Álbumes", "", 4000).unwrap();
+        let added = add_tracks_to_playlist(&mut data, &pl.id, vec![t1, t2, t3.clone()], 4100).unwrap();
+        assert_eq!(added, 3);
+        assert_eq!(data.playlists[0].cover_url.as_deref(), Some("https://img/joji.jpg"));
+        let added_again = add_tracks_to_playlist(&mut data, &pl.id, vec![t3], 4200).unwrap();
+        assert_eq!(added_again, 0);
+        assert_eq!(data.playlists[0].tracks.len(), 3);
     }
 }

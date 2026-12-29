@@ -4,19 +4,26 @@ import clsx from 'clsx';
 import {
   APP_VERSION,
   BACKGROUND_STYLES,
+  REACTIVITY_LEVELS,
   type AppConfig,
   type BackgroundStyle,
   type HomeSection,
+  type PlaylistImportResult,
   type ProviderStatus,
+  type ReactivityLevel,
   type Track,
   type TrackSource,
   type UnifiedFeedResult,
   type UpdateInfo,
   type UserLibraryData,
   type UserPlaylist,
+  type YouTubePlaylistDetails,
+  type YouTubePlaylistSummary,
 } from '../types';
 import { bridgeOpenExternalUrl } from '../platform/bridge';
+import type { CloudUser } from '../services/cloudSync';
 import { formatTime, resolveMediaSrc } from '../utils/format';
+import { AccountSyncCard } from './AccountSyncCard';
 import {
   IconDisc,
   IconHeart,
@@ -42,14 +49,25 @@ interface Props {
   onChangeSection: (s: HomeSection) => void;
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
   onChangeBackgroundStyle: (style: BackgroundStyle) => void;
+  onChangeReactivityLevel: (level: ReactivityLevel) => void;
   onPlayTrack: (track: Track, list?: Track[]) => void;
   onEnqueueTrack: (track: Track) => void;
   onToggleFavorite: (track: Track) => void;
-  onOpenPlaylistPicker: (track: Track) => void;
+  onOpenPlaylistPicker: (tracks: Track[], label: string, subtitle?: string) => void;
   onCreatePlaylist: (name: string, description: string) => Promise<void>;
   onRenamePlaylist: (id: string, name: string, description: string) => Promise<void>;
   onDeletePlaylist: (id: string) => Promise<void>;
   onRemoveFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  onImportYouTubePlaylist: (idOrUrl: string) => Promise<PlaylistImportResult>;
+  onRefreshYouTubePlaylist: (playlistId: string) => Promise<PlaylistImportResult>;
+  visualizerPermGranted: boolean;
+  onRequestVisualizerPermission: () => void;
+  cloudUser: CloudUser | null;
+  cloudSyncing: boolean;
+  cloudLastSyncedAt: number | null;
+  cloudSyncError: string | null;
+  onCloudSyncNow: () => Promise<void>;
+  onCloudSignedOut: (clearLocal: boolean) => Promise<void>;
   onOpenFullLibrary: () => void;
   onOpenApiKeyOnboarding: () => void;
   updateInfo: UpdateInfo | null;
@@ -87,6 +105,7 @@ export function HomeLibraryView({
   onChangeSection,
   onSaveConfig,
   onChangeBackgroundStyle,
+  onChangeReactivityLevel,
   onPlayTrack,
   onEnqueueTrack,
   onToggleFavorite,
@@ -95,6 +114,16 @@ export function HomeLibraryView({
   onRenamePlaylist,
   onDeletePlaylist,
   onRemoveFromPlaylist,
+  onImportYouTubePlaylist,
+  onRefreshYouTubePlaylist,
+  visualizerPermGranted,
+  onRequestVisualizerPermission,
+  cloudUser,
+  cloudSyncing,
+  cloudLastSyncedAt,
+  cloudSyncError,
+  onCloudSyncNow,
+  onCloudSignedOut,
   onOpenFullLibrary,
   onOpenApiKeyOnboarding,
   updateInfo,
@@ -116,6 +145,15 @@ export function HomeLibraryView({
   const [editingPl, setEditingPl] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
+
+  const [searchKind, setSearchKind] = useState<'tracks' | 'playlists'>('tracks');
+  const [ytPlaylists, setYtPlaylists] = useState<YouTubePlaylistSummary[]>([]);
+  const [loadingYtPlaylists, setLoadingYtPlaylists] = useState(false);
+  const [ytPlaylistErr, setYtPlaylistErr] = useState<string | null>(null);
+  const [importUrl, setImportUrl] = useState('');
+  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [refreshingPlId, setRefreshingPlId] = useState<string | null>(null);
 
   const favIds = useMemo(() => new Set(userData.favorites.map((t) => t.id)), [userData.favorites]);
 
@@ -148,29 +186,158 @@ export function HomeLibraryView({
     }
   };
 
+  const seedArtists = useMemo(() => {
+    const scores = new Map<string, { name: string; score: number }>();
+    const bump = (raw: string, pts: number) => {
+      const name = (raw || '').trim();
+      const lower = name.toLowerCase();
+      if (!name || ['youtube', 'youtube music', 'desconocido', 'unknown', 'varios artistas'].includes(lower)) return;
+      const prev = scores.get(lower);
+      if (prev) prev.score += pts;
+      else scores.set(lower, { name, score: pts });
+    };
+    userData.history.forEach((e, idx) => bump(e.track.artist, e.playCount * 3 + (idx < 10 ? 2 : 0)));
+    userData.favorites.forEach((t) => bump(t.artist, 4));
+    return Array.from(scores.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2)
+      .map((s) => s.name);
+  }, [userData.history, userData.favorites]);
+
   const ytKeyReady = config.youtubeApiKey.trim();
+  const seedKey = seedArtists.join('|');
   useEffect(() => {
     if (ytKeyReady || config.enableFreeLibraries) {
       void loadFeatured();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feedRefreshKey, config.enableFreeLibraries, ytKeyReady]);
+  }, [feedRefreshKey, config.enableFreeLibraries, ytKeyReady, seedKey]);
 
-  const runSearch = async (e?: React.FormEvent) => {
+  const runSearch = async (e?: React.FormEvent, overrideKind?: 'tracks' | 'playlists') => {
     e?.preventDefault();
     const q = query.trim();
+    const kind = overrideKind ?? searchKind;
     if (!q) {
       await loadFeatured();
       return;
     }
-    setLoadingFeed(true);
     setSearchMode(true);
+    setYtPlaylistErr(null);
+    if (kind === 'playlists') {
+      setLoadingYtPlaylists(true);
+      try {
+        const list = await invoke<YouTubePlaylistSummary[]>('search_youtube_playlists', { query: q });
+        setYtPlaylists(list);
+      } catch (err) {
+        setYtPlaylists([]);
+        setYtPlaylistErr(String(err));
+      } finally {
+        setLoadingYtPlaylists(false);
+      }
+      return;
+    }
+    setLoadingFeed(true);
     try {
       const res = await invoke<UnifiedFeedResult>('fetch_unified_search', { query: q });
       setFeedTracks(res.tracks);
       setStatuses(res.statuses);
     } finally {
       setLoadingFeed(false);
+    }
+  };
+
+  const handleImportUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = importUrl.trim();
+    if (!raw) return;
+    setImportingId('__url__');
+    setImportMsg(null);
+    setYtPlaylistErr(null);
+    try {
+      const res = await onImportYouTubePlaylist(raw);
+      setImportUrl('');
+      setSelectedPlaylistId(res.playlistId);
+      setImportMsg(`Importadas ${res.importedCount} canciones nuevas.`);
+    } catch (err) {
+      setYtPlaylistErr(String(err));
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const handleSaveYtPlaylist = async (pl: YouTubePlaylistSummary) => {
+    setImportingId(pl.id);
+    setImportMsg(null);
+    setYtPlaylistErr(null);
+    try {
+      const res = await onImportYouTubePlaylist(pl.id);
+      setImportMsg(`«${pl.title}» guardada (${res.importedCount} canciones nuevas).`);
+    } catch (err) {
+      setYtPlaylistErr(String(err));
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const handlePlayYtPlaylist = async (pl: YouTubePlaylistSummary) => {
+    setImportingId(pl.id);
+    setYtPlaylistErr(null);
+    try {
+      const details = await invoke<YouTubePlaylistDetails>('fetch_youtube_playlist', {
+        idOrUrl: pl.id,
+      });
+      if (details.tracks.length === 0) {
+        setYtPlaylistErr('No se encontraron canciones reproducibles en esta playlist.');
+        return;
+      }
+      onPlayTrack(details.tracks[0], details.tracks);
+    } catch (err) {
+      setYtPlaylistErr(String(err));
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const handleAddYtPlaylistToPicker = async (idOrUrl: string, fallbackTitle?: string) => {
+    const busyKey = fallbackTitle ? idOrUrl : '__url_pick__';
+    setImportingId(busyKey);
+    setImportMsg(null);
+    setYtPlaylistErr(null);
+    try {
+      const details = await invoke<YouTubePlaylistDetails>('fetch_youtube_playlist', {
+        idOrUrl,
+      });
+      if (details.tracks.length === 0) {
+        setYtPlaylistErr('No se encontraron canciones reproducibles en esta playlist.');
+        return;
+      }
+      onOpenPlaylistPicker(
+        details.tracks,
+        details.playlist.title || fallbackTitle || 'Playlist de YouTube',
+        details.playlist.channelTitle
+      );
+    } catch (err) {
+      setYtPlaylistErr(String(err));
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const handleRefreshPlaylist = async (playlistId: string) => {
+    setRefreshingPlId(playlistId);
+    setImportMsg(null);
+    setYtPlaylistErr(null);
+    try {
+      const res = await onRefreshYouTubePlaylist(playlistId);
+      setImportMsg(
+        res.importedCount > 0
+          ? `Actualizada: +${res.importedCount} canciones nuevas.`
+          : 'Ya tienes todas las canciones al día.'
+      );
+    } catch (err) {
+      setYtPlaylistErr(String(err));
+    } finally {
+      setRefreshingPlId(null);
     }
   };
 
@@ -366,14 +533,47 @@ export function HomeLibraryView({
 
             {searchMode ? (
               <section className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-[18px] font-semibold text-white">
-                    Resultados para «{query}»
-                  </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <h2 className="font-display text-[18px] font-semibold text-white">
+                      Resultados para «{query}»
+                    </h2>
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-white/[0.08]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchKind('tracks');
+                          void runSearch(undefined, 'tracks');
+                        }}
+                        className={clsx(
+                          'px-2.5 py-1 rounded-md text-[11.5px] font-medium cursor-pointer',
+                          searchKind === 'tracks' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
+                        )}
+                      >
+                        Canciones
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchKind('playlists');
+                          void runSearch(undefined, 'playlists');
+                        }}
+                        className={clsx(
+                          'px-2.5 py-1 rounded-md text-[11.5px] font-medium cursor-pointer',
+                          searchKind === 'playlists' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
+                        )}
+                      >
+                        Álbumes y Playlists
+                      </button>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       setQuery('');
+                      setSearchKind('tracks');
+                      setYtPlaylistErr(null);
+                      setImportMsg(null);
                       void loadFeatured();
                     }}
                     className="text-[12px] text-white/60 hover:text-white underline cursor-pointer"
@@ -381,7 +581,72 @@ export function HomeLibraryView({
                     Volver a Inicio
                   </button>
                 </div>
-                {loadingFeed ? (
+
+                {importMsg && <p className="text-[12px] text-emerald-200">{importMsg}</p>}
+                {ytPlaylistErr && <p className="text-[12px] text-red-300/90">{ytPlaylistErr}</p>}
+
+                {searchKind === 'playlists' ? (
+                  loadingYtPlaylists ? (
+                    <p className="text-[13px] text-white/50 py-8">Buscando álbumes y playlists en YouTube...</p>
+                  ) : ytPlaylists.length === 0 ? (
+                    <p className="text-[13px] text-white/50 py-8">
+                      Sin playlists encontradas. Prueba con «Joji Nectar album» o pega el enlace en Playlists.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {ytPlaylists.map((pl) => {
+                        const busy = importingId === pl.id;
+                        return (
+                          <div
+                            key={pl.id}
+                            className="p-3 rounded-xl bg-white/[0.05] border border-white/[0.08] flex gap-3 items-center"
+                          >
+                            <div className="w-16 h-16 rounded-lg overflow-hidden bg-white/[0.08] shrink-0 flex items-center justify-center">
+                              {pl.thumbnailUrl ? (
+                                <img src={pl.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+                              ) : (
+                                <IconPlaylist size={22} className="text-white/40" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1 flex flex-col gap-1">
+                              <div className="text-[13px] font-semibold text-white truncate">{pl.title}</div>
+                              <div className="text-[11.5px] text-white/55 truncate">
+                                {pl.channelTitle} · {pl.itemCount} pistas
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-1">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handlePlayYtPlaylist(pl)}
+                                  className="px-2.5 py-1 rounded-md bg-white text-black text-[11px] font-semibold hover:bg-white/90 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {busy ? 'Cargando...' : 'Reproducir'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleSaveYtPlaylist(pl)}
+                                  className="px-2.5 py-1 rounded-md bg-white/[0.1] text-white text-[11px] font-medium hover:bg-white/[0.16] disabled:opacity-50 cursor-pointer"
+                                >
+                                  Guardar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleAddYtPlaylistToPicker(pl.id, pl.title)}
+                                  className="px-2.5 py-1 rounded-md bg-white/[0.1] text-white text-[11px] font-medium hover:bg-white/[0.16] disabled:opacity-50 cursor-pointer"
+                                  title="Añadir este álbum/playlist a una playlist existente o nueva"
+                                >
+                                  + A playlist
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : loadingFeed ? (
                   <p className="text-[13px] text-white/50 py-8">Buscando...</p>
                 ) : filteredFeed.length === 0 ? (
                   <p className="text-[13px] text-white/50 py-8">
@@ -398,7 +663,7 @@ export function HomeLibraryView({
                         accentHex={accentHex}
                         onPlay={() => onPlayTrack(t, filteredFeed)}
                         onToggleFavorite={() => onToggleFavorite(t)}
-                        onAddToPlaylist={() => onOpenPlaylistPicker(t)}
+                        onAddToPlaylist={() => onOpenPlaylistPicker([t], t.title, t.artist)}
                         onEnqueue={() => onEnqueueTrack(t)}
                       />
                     ))}
@@ -484,7 +749,7 @@ export function HomeLibraryView({
                             )
                           }
                           onToggleFavorite={() => onToggleFavorite(entry.track)}
-                          onAddToPlaylist={() => onOpenPlaylistPicker(entry.track)}
+                          onAddToPlaylist={() => onOpenPlaylistPicker([entry.track], entry.track.title, entry.track.artist)}
                           onEnqueue={() => onEnqueueTrack(entry.track)}
                         />
                       ))}
@@ -538,9 +803,18 @@ export function HomeLibraryView({
                 {/* Featured YouTube / Open feed */}
                 <section className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-display text-[18px] font-semibold tracking-tight text-white">
-                      Tendencias {config.enableFreeLibraries ? 'y catálogos' : 'en YouTube'}
-                    </h2>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-[18px] font-semibold tracking-tight text-white">
+                        {seedArtists.length > 0
+                          ? 'Para ti'
+                          : `Tendencias ${config.enableFreeLibraries ? 'y catálogos' : 'en YouTube'}`}
+                      </h2>
+                      {seedArtists.length > 0 && (
+                        <p className="text-[11.5px] text-white/50 truncate">
+                          Basado en lo que escuchas · {seedArtists.join(' y ')}
+                        </p>
+                      )}
+                    </div>
                     {statuses.some((s) => s.count > 0) && (
                       <button
                         type="button"
@@ -581,7 +855,7 @@ export function HomeLibraryView({
                           accentHex={accentHex}
                           onPlay={() => onPlayTrack(t, filteredFeed)}
                           onToggleFavorite={() => onToggleFavorite(t)}
-                          onAddToPlaylist={() => onOpenPlaylistPicker(t)}
+                          onAddToPlaylist={() => onOpenPlaylistPicker([t], t.title, t.artist)}
                           onEnqueue={() => onEnqueueTrack(t)}
                         />
                       ))}
@@ -642,7 +916,7 @@ export function HomeLibraryView({
                     accentHex={accentHex}
                     onPlay={() => onPlayTrack(t, userData.favorites)}
                     onToggleFavorite={() => onToggleFavorite(t)}
-                    onAddToPlaylist={() => onOpenPlaylistPicker(t)}
+                    onAddToPlaylist={() => onOpenPlaylistPicker([t], t.title, t.artist)}
                     onEnqueue={() => onEnqueueTrack(t)}
                   />
                 ))}
@@ -708,7 +982,10 @@ export function HomeLibraryView({
                         )}
                         <p className="text-[12px] text-white/45 mt-1 tabular-nums">
                           {selectedPlaylist.tracks.length} {selectedPlaylist.tracks.length === 1 ? 'pista' : 'pistas'}
+                          {selectedPlaylist.sourceLabel ? ` · ${selectedPlaylist.sourceLabel}` : ''}
                         </p>
+                        {importMsg && <p className="text-[12px] text-emerald-200 mt-1">{importMsg}</p>}
+                        {ytPlaylistErr && <p className="text-[12px] text-red-300/90 mt-1">{ytPlaylistErr}</p>}
                       </>
                     )}
                   </div>
@@ -732,6 +1009,34 @@ export function HomeLibraryView({
                           <IconShuffle size={14} />
                         </button>
                       </>
+                    )}
+                    {selectedPlaylist.tracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenPlaylistPicker(
+                            selectedPlaylist.tracks,
+                            selectedPlaylist.name,
+                            `${selectedPlaylist.tracks.length} pistas`
+                          )
+                        }
+                        className="px-3 py-2 rounded-lg bg-white/[0.1] text-white text-[12px] font-medium hover:bg-white/[0.16] cursor-pointer"
+                        title="Juntar estas canciones dentro de otra playlist o una nueva"
+                      >
+                        + A otra playlist
+                      </button>
+                    )}
+                    {selectedPlaylist.sourcePlaylistId && (
+                      <button
+                        type="button"
+                        disabled={refreshingPlId === selectedPlaylist.id}
+                        onClick={() => void handleRefreshPlaylist(selectedPlaylist.id)}
+                        className="px-3 py-2 rounded-lg bg-white/[0.1] text-white text-[12px] font-medium hover:bg-white/[0.16] disabled:opacity-50 cursor-pointer"
+                      >
+                        {refreshingPlId === selectedPlaylist.id
+                          ? 'Actualizando...'
+                          : 'Actualizar desde YouTube'}
+                      </button>
                     )}
                     <button
                       type="button"
@@ -810,14 +1115,49 @@ export function HomeLibraryView({
                   </button>
                 </form>
 
+                <form
+                  onSubmit={(e) => void handleImportUrl(e)}
+                  className="p-3.5 rounded-xl bg-white/[0.045] border border-white/[0.08] flex flex-col gap-2 max-w-2xl"
+                >
+                  <span className="text-[12.5px] font-semibold text-white">
+                    Importar álbum o playlist de YouTube / YouTube Music
+                  </span>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      value={importUrl}
+                      onChange={(e) => setImportUrl(e.target.value)}
+                      placeholder="Pega URL (https://music.youtube.com/playlist?list=...) o ID (hasta 150 canciones)"
+                      className="flex-1 h-9 px-3 rounded-lg bg-white/[0.07] border border-white/[0.1] text-[12.5px] text-white placeholder:text-white/38 focus:outline-none focus:border-white/25"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!importUrl.trim() || importingId === '__url__' || importingId === '__url_pick__'}
+                      className="px-4 h-9 rounded-lg bg-white text-black text-[12px] font-semibold hover:bg-white/90 disabled:opacity-45 cursor-pointer shrink-0"
+                    >
+                      {importingId === '__url__' ? 'Importando...' : 'Importar'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!importUrl.trim() || importingId === '__url__' || importingId === '__url_pick__'}
+                      onClick={() => void handleAddYtPlaylistToPicker(importUrl.trim())}
+                      className="px-3.5 h-9 rounded-lg bg-white/[0.1] text-white text-[12px] font-medium hover:bg-white/[0.16] disabled:opacity-45 cursor-pointer shrink-0"
+                      title="Elegir una playlist existente o crear una nueva para juntar este álbum"
+                    >
+                      {importingId === '__url_pick__' ? 'Cargando...' : '+ A playlist'}
+                    </button>
+                  </div>
+                  {importMsg && <span className="text-[11.5px] text-emerald-200">{importMsg}</span>}
+                  {ytPlaylistErr && <span className="text-[11.5px] text-red-300/90">{ytPlaylistErr}</span>}
+                </form>
+
                 {userData.playlists.length === 0 ? (
                   <p className="text-[13px] text-white/50 py-8">
-                    Crea tu primera playlist arriba para organizar tus canciones favoritas.
+                    Crea tu primera playlist o importa un álbum completo (como Nectar de Joji) arriba.
                   </p>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
                     {userData.playlists.map((pl) => {
-                      const art = resolveMediaSrc(pl.tracks[0]?.artworkUrl);
+                      const art = resolveMediaSrc(pl.coverUrl || pl.tracks[0]?.artworkUrl);
                       return (
                         <button
                           key={pl.id}
@@ -881,7 +1221,7 @@ export function HomeLibraryView({
                     accentHex={accentHex}
                     onPlay={() => onPlayTrack(t, localLibrary)}
                     onToggleFavorite={() => onToggleFavorite(t)}
-                    onAddToPlaylist={() => onOpenPlaylistPicker(t)}
+                    onAddToPlaylist={() => onOpenPlaylistPicker([t], t.title, t.artist)}
                     onEnqueue={() => onEnqueueTrack(t)}
                   />
                 ))}
@@ -906,6 +1246,15 @@ export function HomeLibraryView({
               </button>
             </div>
 
+            <AccountSyncCard
+              cloudUser={cloudUser}
+              syncing={cloudSyncing}
+              lastSyncedAt={cloudLastSyncedAt}
+              syncError={cloudSyncError}
+              onSyncNow={onCloudSyncNow}
+              onSignedOut={onCloudSignedOut}
+            />
+
             <div className="p-4 rounded-xl bg-white/[0.045] border border-white/[0.08] flex flex-col gap-3">
               <span className="text-[13px] font-semibold text-white">Estilo de fondo reactivo</span>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -926,6 +1275,53 @@ export function HomeLibraryView({
                   );
                 })}
               </div>
+
+              <div className="pt-2 border-t border-white/[0.07] flex flex-col gap-2">
+                <span className="text-[12.5px] font-semibold text-white">Intensidad reactiva al audio</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {REACTIVITY_LEVELS.map((lvl) => {
+                    const active = (config.reactivityLevel || 'dynamic') === lvl.id;
+                    return (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => onChangeReactivityLevel(lvl.id)}
+                        title={lvl.desc}
+                        className={clsx(
+                          'py-2 px-2 rounded-lg text-[12px] font-medium transition-colors cursor-pointer',
+                          active ? 'bg-white text-black font-semibold' : 'bg-white/[0.06] text-white/75 hover:bg-white/[0.12]'
+                        )}
+                      >
+                        {lvl.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {isAndroid && (
+                <div className="pt-2 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-semibold text-white">FFT real para YouTube en Android</div>
+                    <div className="text-[11px] text-white/52">
+                      Usa el Visualizer del sistema en RAM (sin grabar audio) para que los fondos pulsen al ritmo exacto.
+                    </div>
+                  </div>
+                  {visualizerPermGranted ? (
+                    <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/18 text-emerald-200 font-medium">
+                      Activo
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onRequestVisualizerPermission}
+                      className="px-3 py-1.5 rounded-lg bg-white text-black text-[12px] font-semibold cursor-pointer shrink-0"
+                    >
+                      Activar permiso
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="p-4 rounded-xl bg-white/[0.045] border border-white/[0.08] flex flex-col gap-3">

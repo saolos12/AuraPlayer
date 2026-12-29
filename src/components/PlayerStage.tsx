@@ -348,9 +348,23 @@ export function PlayerStage(props: Props) {
             ref={artRef}
             onPointerMove={handlePointerMove}
             onPointerLeave={resetTilt}
-            className="w-full flex items-center justify-center mb-7"
+            className="relative w-full flex items-center justify-center mb-7"
             style={{ perspective: '1000px' }}
           >
+            {isPlaying && !isVideoVisible && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute rounded-full blur-[64px]"
+                style={{
+                  width: panelOpen ? 'min(390px,35vw,42vh)' : 'min(430px,56vw,48vh)',
+                  height: panelOpen ? 'min(390px,35vw,42vh)' : 'min(430px,56vw,48vh)',
+                  background: `radial-gradient(circle, ${accentHex} 0%, transparent 72%)`,
+                  opacity: 'clamp(0.14, calc(0.14 + var(--aura-bass, 0) * 0.22 + var(--aura-beat, 0) * 0.26), 0.62)',
+                  transform: 'scale(calc(0.98 + var(--aura-bass, 0) * 0.09 + var(--aura-beat, 0) * 0.13))',
+                  willChange: 'transform, opacity',
+                }}
+              />
+            )}
             <div
               ref={coverSlotDesktopRef}
               className={clsx(
@@ -694,43 +708,59 @@ export function PlayerStage(props: Props) {
             </div>
           )}
 
-          <button
-            ref={coverSlotMobileRef}
-            onClick={() => panelOpen && onChangePanel('hidden')}
-            className={clsx(
-              'relative z-10 overflow-hidden shrink-0 transition-all duration-400 ease-[cubic-bezier(0.22,1,0.36,1)]',
-              isVideoVisible ? 'bg-transparent' : 'bg-[#0d0d12]',
-              panelOpen
-                ? 'w-12 h-12 rounded-lg cursor-pointer'
-                : isVideoVisible
-                ? 'w-[min(360px,90vw)] aspect-video rounded-[16px]'
-                : 'w-[min(320px,78vw,40vh)] aspect-square rounded-[18px]'
-            )}
-            style={{
-              boxShadow: panelOpen
-                ? '0 6px 18px rgba(0,0,0,0.45)'
-                : `0 24px 60px -16px ${shadowColor}, 0 14px 30px -14px rgba(0,0,0,0.72)`,
-            }}
-            aria-label={panelOpen ? 'Volver a portada' : 'Portada'}
-          >
-            {animatedSrc && !panelOpen ? (
-              <video
-                src={animatedSrc}
-                autoPlay
-                loop
-                muted
-                playsInline
-                poster={artworkSrc || undefined}
-                className="w-full h-full object-cover"
+          <div className="relative flex items-center justify-center shrink-0">
+            {isPlaying && !panelOpen && !isVideoVisible && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute rounded-full blur-[50px]"
+                style={{
+                  width: 'min(300px,74vw,38vh)',
+                  height: 'min(300px,74vw,38vh)',
+                  background: `radial-gradient(circle, ${accentHex} 0%, transparent 72%)`,
+                  opacity: 'clamp(0.14, calc(0.14 + var(--aura-bass, 0) * 0.22 + var(--aura-beat, 0) * 0.26), 0.62)',
+                  transform: 'scale(calc(0.98 + var(--aura-bass, 0) * 0.09 + var(--aura-beat, 0) * 0.13))',
+                  willChange: 'transform, opacity',
+                }}
               />
-            ) : artworkSrc ? (
-              <img src={artworkSrc} alt="" fetchPriority="high" className="w-full h-full object-cover" />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center text-white/30">
-                <IconDisc size={panelOpen ? 24 : 58} />
-              </div>
             )}
-          </button>
+            <button
+              ref={coverSlotMobileRef}
+              onClick={() => panelOpen && onChangePanel('hidden')}
+              className={clsx(
+                'relative z-10 overflow-hidden shrink-0 transition-all duration-400 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                isVideoVisible ? 'bg-transparent' : 'bg-[#0d0d12]',
+                panelOpen
+                  ? 'w-12 h-12 rounded-lg cursor-pointer'
+                  : isVideoVisible
+                  ? 'w-[min(360px,90vw)] aspect-video rounded-[16px]'
+                  : 'w-[min(320px,78vw,40vh)] aspect-square rounded-[18px]'
+              )}
+              style={{
+                boxShadow: panelOpen
+                  ? '0 6px 18px rgba(0,0,0,0.45)'
+                  : `0 24px 60px -16px ${shadowColor}, 0 14px 30px -14px rgba(0,0,0,0.72)`,
+              }}
+              aria-label={panelOpen ? 'Volver a portada' : 'Portada'}
+            >
+              {animatedSrc && !panelOpen ? (
+                <video
+                  src={animatedSrc}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  poster={artworkSrc || undefined}
+                  className="w-full h-full object-cover"
+                />
+              ) : artworkSrc ? (
+                <img src={artworkSrc} alt="" fetchPriority="high" className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-white/30">
+                  <IconDisc size={panelOpen ? 24 : 58} />
+                </div>
+              )}
+            </button>
+          </div>
 
           <div className={clsx('min-w-0', panelOpen ? 'flex-1' : 'w-full max-w-[340px] flex items-start justify-between gap-2')}>
             <div className="min-w-0 flex-1">

@@ -15,7 +15,7 @@ val tauriProperties = Properties().apply {
 }
 
 val keystoreProps = Properties().apply {
-    val f = file("../../../keystore/keystore.properties")
+    val f = file("../../../../keystore/keystore.properties")
     if (f.exists()) {
         f.inputStream().use { load(it) }
     }

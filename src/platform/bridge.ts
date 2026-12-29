@@ -28,6 +28,9 @@ interface AuraAndroidBridge {
     durationMs: number
   ) => void;
   stopWebMedia?: () => void;
+  hasVisualizerPermission?: () => boolean;
+  requestVisualizerPermission?: () => void;
+  setSystemVisualizerActive?: (enabled: boolean) => void;
 }
 
 function getAndroidBridge(): AuraAndroidBridge | null {
@@ -221,6 +224,20 @@ export function bridgeSyncAndroidWebMedia(
 
 export function bridgeStopAndroidWebMedia(): void {
   getAndroidBridge()?.stopWebMedia?.();
+}
+
+export function bridgeHasVisualizerPermission(): boolean {
+  const android = getAndroidBridge();
+  if (!android) return true;
+  return android.hasVisualizerPermission?.() ?? false;
+}
+
+export function bridgeRequestVisualizerPermission(): void {
+  getAndroidBridge()?.requestVisualizerPermission?.();
+}
+
+export function bridgeSetSystemVisualizerActive(enabled: boolean): void {
+  getAndroidBridge()?.setSystemVisualizerActive?.(enabled);
 }
 
 export async function bridgeSyncDesktopMedia(

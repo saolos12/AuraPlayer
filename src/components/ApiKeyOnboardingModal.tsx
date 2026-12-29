@@ -7,6 +7,7 @@ import { IconClose } from './Icons';
 interface Props {
   isOpen: boolean;
   initialKey: string;
+  required?: boolean;
   onSaveApiKey: (key: string) => Promise<void>;
   onSuccess: () => void;
   onSkip: () => void;
@@ -22,6 +23,7 @@ const TUTORIAL_URL =
 export function ApiKeyOnboardingModal({
   isOpen,
   initialKey,
+  required = false,
   onSaveApiKey,
   onSuccess,
   onSkip,
@@ -141,14 +143,16 @@ export function ApiKeyOnboardingModal({
                 : 'Sigue los pasos rápidos o pega directamente tu clave para empezar a reproducir música.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onSkip}
-            className="w-7 h-7 flex items-center justify-center rounded-md text-white/50 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-            aria-label="Cerrar asistente"
-          >
-            <IconClose size={14} />
-          </button>
+          {!required && (
+            <button
+              type="button"
+              onClick={onSkip}
+              className="w-7 h-7 flex items-center justify-center rounded-md text-white/50 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              aria-label="Cerrar asistente"
+            >
+              <IconClose size={14} />
+            </button>
+          )}
         </div>
 
         {step === 'prompt' ? (
@@ -180,13 +184,15 @@ export function ApiKeyOnboardingModal({
               >
                 Ver guía paso a paso
               </button>
-              <button
-                type="button"
-                onClick={onSkip}
-                className="text-white/50 hover:text-white/85 cursor-pointer"
-              >
-                Omitir por ahora
-              </button>
+              {!required && (
+                <button
+                  type="button"
+                  onClick={onSkip}
+                  className="text-white/50 hover:text-white/85 cursor-pointer"
+                >
+                  Omitir por ahora
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -278,13 +284,15 @@ export function ApiKeyOnboardingModal({
               >
                 Volver
               </button>
-              <button
-                type="button"
-                onClick={onSkip}
-                className="text-white/50 hover:text-white/85 cursor-pointer"
-              >
-                Omitir por ahora
-              </button>
+              {!required && (
+                <button
+                  type="button"
+                  onClick={onSkip}
+                  className="text-white/50 hover:text-white/85 cursor-pointer"
+                >
+                  Omitir por ahora
+                </button>
+              )}
             </div>
           </form>
         )}

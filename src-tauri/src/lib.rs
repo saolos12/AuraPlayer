@@ -208,6 +208,7 @@ pub fn run() {
             commands::rename_playlist,
             commands::delete_playlist,
             commands::add_track_to_playlist,
+            commands::add_tracks_to_playlist,
             commands::remove_track_from_playlist,
             commands::sync_desktop_media_state,
             commands::fetch_unified_featured,
@@ -227,8 +228,14 @@ pub fn run() {
             commands::lan_fetch_state,
             commands::lan_send_control,
             commands::youtube_fallback_ids,
+            commands::search_youtube_playlists,
+            commands::fetch_youtube_playlist,
+            commands::import_youtube_playlist,
+            commands::refresh_youtube_playlist,
+            commands::replace_user_library_data,
             commands::check_app_update,
             commands::open_external_url,
+            commands::wait_google_oauth_token,
         ])
         .run(tauri::generate_context!())
         .expect("Error al iniciar AuraPlayer");

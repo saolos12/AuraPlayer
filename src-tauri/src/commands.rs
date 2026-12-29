@@ -8,8 +8,8 @@ use crate::metadata::artwork::resolve_artwork_and_palette;
 use crate::metadata::lyrics::{fetch_lyrics, translate_lines};
 use crate::models::{
     AppConfig, ArtworkResolution, CompanionState, LanRemoteState, LanServerInfo, LyricsPayload,
-    PlaybackState, SubsonicConfig, Track, TrackSource, UnifiedFeedResult, UpdateInfo,
-    UserLibraryData,
+    PlaybackState, PlaylistImportResult, SubsonicConfig, Track, TrackSource, UnifiedFeedResult,
+    UpdateInfo, UserLibraryData, YouTubePlaylistDetails, YouTubePlaylistSummary,
 };
 use crate::providers::{archive, subsonic, unified_featured, unified_search};
 use std::path::PathBuf;
@@ -210,7 +210,12 @@ fn rescan_all_folders(folders: &[String]) -> Result<Vec<Track>, String> {
 #[tauri::command]
 pub async fn fetch_unified_featured(state: State<'_, AppState>) -> Result<UnifiedFeedResult, String> {
     let cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
-    Ok(unified_featured(&cfg).await)
+    let seeds = state
+        .user_data
+        .lock()
+        .map(|d| user_data::top_seed_artists(&d, 2))
+        .unwrap_or_default();
+    Ok(unified_featured(&cfg, &seeds).await)
 }
 
 #[tauri::command]
@@ -360,6 +365,114 @@ pub async fn youtube_fallback_ids(
 }
 
 #[tauri::command]
+pub async fn search_youtube_playlists(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<YouTubePlaylistSummary>, String> {
+    let key = state
+        .config
+        .lock()
+        .map(|c| c.youtube_api_key.clone())
+        .unwrap_or_default();
+    crate::providers::youtube::search_playlists(&key, &query).await
+}
+
+#[tauri::command]
+pub async fn fetch_youtube_playlist(
+    state: State<'_, AppState>,
+    id_or_url: String,
+) -> Result<YouTubePlaylistDetails, String> {
+    let key = state
+        .config
+        .lock()
+        .map(|c| c.youtube_api_key.clone())
+        .unwrap_or_default();
+    crate::providers::youtube::fetch_playlist_details(&key, &id_or_url, 150).await
+}
+
+#[tauri::command]
+pub async fn import_youtube_playlist(
+    state: State<'_, AppState>,
+    id_or_url: String,
+) -> Result<PlaylistImportResult, String> {
+    let key = state
+        .config
+        .lock()
+        .map(|c| c.youtube_api_key.clone())
+        .unwrap_or_default();
+    let details = crate::providers::youtube::fetch_playlist_details(&key, &id_or_url, 150).await?;
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    let (pl, imported_count) = user_data::import_external_playlist(
+        &mut guard,
+        &details.playlist.title,
+        &details.playlist.channel_title,
+        details.playlist.thumbnail_url,
+        &details.playlist.id,
+        "YouTube Music",
+        details.tracks,
+        user_data::now_epoch_ms(),
+    )?;
+    user_data::save_user_data(&guard)?;
+    Ok(PlaylistImportResult {
+        user_data: guard.clone(),
+        playlist_id: pl.id,
+        imported_count,
+    })
+}
+
+#[tauri::command]
+pub async fn refresh_youtube_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<PlaylistImportResult, String> {
+    let (key, source_id) = {
+        let key = state
+            .config
+            .lock()
+            .map(|c| c.youtube_api_key.clone())
+            .unwrap_or_default();
+        let src = state
+            .user_data
+            .lock()
+            .ok()
+            .and_then(|d| {
+                d.playlists
+                    .iter()
+                    .find(|p| p.id == playlist_id)
+                    .and_then(|p| p.source_playlist_id.clone())
+            })
+            .ok_or_else(|| "Esta playlist no está vinculada a YouTube.".to_string())?;
+        (key, src)
+    };
+    let details = crate::providers::youtube::fetch_playlist_details(&key, &source_id, 150).await?;
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    let imported_count = user_data::refresh_external_playlist(
+        &mut guard,
+        &playlist_id,
+        details.tracks,
+        details.playlist.thumbnail_url,
+        user_data::now_epoch_ms(),
+    )?;
+    user_data::save_user_data(&guard)?;
+    Ok(PlaylistImportResult {
+        user_data: guard.clone(),
+        playlist_id,
+        imported_count,
+    })
+}
+
+#[tauri::command]
+pub fn replace_user_library_data(
+    state: State<AppState>,
+    data: UserLibraryData,
+) -> Result<UserLibraryData, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    *guard = data;
+    user_data::save_user_data(&guard)?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
 pub async fn check_app_update(platform: String) -> Result<UpdateInfo, String> {
     crate::updater::check_for_update(&platform).await
 }
@@ -435,6 +548,23 @@ pub fn add_track_to_playlist(
 }
 
 #[tauri::command]
+pub fn add_tracks_to_playlist(
+    state: State<AppState>,
+    playlist_id: String,
+    tracks: Vec<Track>,
+) -> Result<PlaylistImportResult, String> {
+    let mut guard = state.user_data.lock().map_err(|_| "Estado ocupado".to_string())?;
+    let imported_count =
+        user_data::add_tracks_to_playlist(&mut guard, &playlist_id, tracks, user_data::now_epoch_ms())?;
+    user_data::save_user_data(&guard)?;
+    Ok(PlaylistImportResult {
+        user_data: guard.clone(),
+        playlist_id,
+        imported_count,
+    })
+}
+
+#[tauri::command]
 pub fn remove_track_from_playlist(
     state: State<AppState>,
     playlist_id: String,
@@ -489,6 +619,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
         "https://music.youtube.com/",
         "https://github.com/saolos12/AuraPlayer",
         "https://console.cloud.google.com/",
+        "https://accounts.google.com/",
     ];
     if !ALLOWED_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
         return Err("Enlace externo no permitido por seguridad.".to_string());
@@ -507,5 +638,182 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         Err("Abrir enlace externo se maneja desde el navegador.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn wait_google_oauth_token() -> Result<String, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::time::{timeout, Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:47925")
+        .await
+        .map_err(|e| format!("No se pudo abrir el puerto local 47925 para OAuth: {e}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(180);
+    const MAX_REQ_BYTES: usize = 32 * 1024;
+
+    const CALLBACK_HTML: &str = r#"<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>AuraPlayer — Google</title>
+<style>
+  body { margin:0; font-family: system-ui, sans-serif; background:#09090c; color:#f4f4f6; display:flex; align-items:center; justify-content:center; height:100vh; }
+  .card { background:#13131a; border:1px solid rgba(255,255,255,.12); border-radius:16px; padding:28px 32px; max-width:380px; text-align:center; }
+  h1 { font-size:18px; margin:0 0 8px; }
+  p { font-size:13px; color:rgba(255,255,255,.68); margin:0; line-height:1.45; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1 id="t">Conectando con AuraPlayer...</h1>
+    <p id="m">Validando tu sesión de Google.</p>
+  </div>
+  <script>
+    (async () => {
+      const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const qs = new URLSearchParams(window.location.search);
+      const idToken = hash.get('id_token') || qs.get('id_token') || '';
+      const error = hash.get('error') || qs.get('error') || '';
+      try {
+        await fetch('/oauth/google/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken, error })
+        });
+        if (idToken) {
+          document.getElementById('t').textContent = 'Sesión iniciada';
+          document.getElementById('m').textContent = 'Ya puedes cerrar esta pestaña y volver a AuraPlayer.';
+          setTimeout(() => { try { window.close(); } catch (_) {} }, 600);
+        } else {
+          document.getElementById('t').textContent = 'No se completó el acceso';
+          document.getElementById('m').textContent = error || 'No se recibió token de Google. Vuelve a AuraPlayer.';
+        }
+      } catch (e) {
+        document.getElementById('t').textContent = 'Error de conexión';
+        document.getElementById('m').textContent = 'Vuelve a AuraPlayer e inténtalo de nuevo.';
+      }
+    })();
+  </script>
+</body>
+</html>"#;
+
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err("Tiempo de espera agotado al iniciar sesión con Google.".to_string());
+        }
+        let remain = deadline - now;
+        let accepted = timeout(remain, listener.accept()).await;
+        let (mut socket, _) = match accepted {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => return Err(format!("Error aceptando conexión OAuth: {e}")),
+            Err(_) => {
+                return Err("Tiempo de espera agotado al iniciar sesión con Google.".to_string())
+            }
+        };
+
+        let mut buf: Vec<u8> = Vec::with_capacity(4096);
+        let mut tmp = [0u8; 2048];
+        let header_end = loop {
+            match timeout(Duration::from_secs(5), socket.read(&mut tmp)).await {
+                Ok(Ok(0)) | Err(_) => break None,
+                Ok(Ok(n)) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                    if buf.len() >= MAX_REQ_BYTES {
+                        break None;
+                    }
+                }
+                Ok(Err(_)) => break None,
+            }
+        };
+
+        let Some(hend) = header_end else {
+            continue;
+        };
+
+        let head_str = String::from_utf8_lossy(&buf[..hend]);
+        let first_line = head_str.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let raw_path = parts.next().unwrap_or("");
+        let path = raw_path.split('?').next().unwrap_or("");
+
+        if method == "GET" && path == "/oauth/google/callback" {
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                CALLBACK_HTML.len(),
+                CALLBACK_HTML
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            continue;
+        }
+
+        if method == "POST" && path == "/oauth/google/complete" {
+            let content_len = head_str
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        v.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0)
+                .min(MAX_REQ_BYTES.saturating_sub(hend));
+
+            while buf.len() < hend + content_len {
+                match timeout(Duration::from_secs(5), socket.read(&mut tmp)).await {
+                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(Ok(n)) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.len() >= MAX_REQ_BYTES {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let body = &buf[hend..(hend + content_len).min(buf.len())];
+            let parsed: serde_json::Value =
+                serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+            let id_token = parsed
+                .get("idToken")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let err_msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+
+            if !id_token.is_empty() {
+                return Ok(id_token);
+            }
+            return Err(if err_msg.is_empty() {
+                "Google no devolvió un token de sesión.".to_string()
+            } else {
+                format!("Acceso con Google cancelado o fallido: {err_msg}")
+            });
+        }
+
+        let _ = socket
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await;
+        let _ = socket.shutdown().await;
     }
 }

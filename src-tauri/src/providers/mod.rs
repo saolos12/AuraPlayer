@@ -7,13 +7,13 @@ pub mod youtube;
 
 use crate::models::{AppConfig, ProviderStatus, Track, UnifiedFeedResult};
 
-pub async fn unified_featured(cfg: &AppConfig) -> UnifiedFeedResult {
+pub async fn unified_featured(cfg: &AppConfig, seed_artists: &[String]) -> UnifiedFeedResult {
     let yt_key = cfg.youtube_api_key.clone();
     let yt_fut = async {
         if yt_key.trim().is_empty() {
             Err("Configura tu API Key de YouTube para empezar".to_string())
         } else {
-            youtube::featured(&yt_key).await
+            youtube::personalized_featured(&yt_key, seed_artists).await
         }
     };
 
@@ -41,7 +41,7 @@ pub async fn unified_featured(cfg: &AppConfig) -> UnifiedFeedResult {
 
 pub async fn unified_search(cfg: &AppConfig, query: &str) -> UnifiedFeedResult {
     if query.trim().is_empty() {
-        return unified_featured(cfg).await;
+        return unified_featured(cfg, &[]).await;
     }
 
     let yt_key = cfg.youtube_api_key.clone();
@@ -146,7 +146,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.youtube_api_key = String::new();
         cfg.enable_free_libraries = false;
-        let res = unified_featured(&cfg).await;
+        let res = unified_featured(&cfg, &[]).await;
         assert_eq!(res.statuses.len(), 1);
         assert_eq!(res.statuses[0].provider, "YouTube");
         assert!(res.statuses[0].error.is_some());

@@ -185,6 +185,7 @@ pub struct AppConfig {
     pub lan_target_host: String,
     pub lan_target_pin: String,
     pub background_style: String,
+    pub reactivity_level: String,
     pub enable_free_libraries: bool,
     pub close_to_tray: bool,
 }
@@ -209,6 +210,7 @@ impl Default for AppConfig {
             lan_target_host: String::new(),
             lan_target_pin: String::new(),
             background_style: "silk".to_string(),
+            reactivity_level: "dynamic".to_string(),
             enable_free_libraries: false,
             close_to_tray: !cfg!(target_os = "android"),
         }
@@ -310,6 +312,34 @@ pub struct UserPlaylist {
     pub created_at: u64,
     pub updated_at: u64,
     pub tracks: Vec<Track>,
+    pub cover_url: Option<String>,
+    pub source_playlist_id: Option<String>,
+    pub source_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTubePlaylistSummary {
+    pub id: String,
+    pub title: String,
+    pub channel_title: String,
+    pub thumbnail_url: Option<String>,
+    pub item_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTubePlaylistDetails {
+    pub playlist: YouTubePlaylistSummary,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistImportResult {
+    pub user_data: UserLibraryData,
+    pub playlist_id: String,
+    pub imported_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

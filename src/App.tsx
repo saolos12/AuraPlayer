@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LogicalPosition, LogicalSize, getCurrentWindow } from '@tauri-apps/api/window';
 import { ApiKeyOnboardingModal } from './components/ApiKeyOnboardingModal';
+import { AuthGateModal } from './components/AuthGateModal';
 import { BottomPlayerBar } from './components/BottomPlayerBar';
 import { FluidCanvas } from './components/FluidCanvas';
 import { HomeLibraryView } from './components/HomeLibraryView';
@@ -10,7 +11,7 @@ import { IconDisc, IconHome, IconLyrics, IconPlaylist } from './components/Icons
 import { LibraryDrawer } from './components/LibraryDrawer';
 import { MiniPlayer } from './components/MiniPlayer';
 import { PlayerStage } from './components/PlayerStage';
-import { PlaylistPickerModal } from './components/PlaylistPickerModal';
+import { PlaylistPickerModal, type PlaylistPickerTarget } from './components/PlaylistPickerModal';
 import { TitleBar } from './components/TitleBar';
 import { UpdateBanner } from './components/UpdateBanner';
 import { YouTubeEmbedPlayer, type YouTubeCommand } from './components/YouTubeEmbedPlayer';
@@ -21,12 +22,15 @@ import {
   bridgeGetAndroidCompanionState,
   bridgeGetAndroidPlaybackState,
   bridgeGetAudioSessionId,
+  bridgeHasVisualizerPermission,
   bridgeLanFetchState,
   bridgeLanSendControl,
   bridgePlayTrack,
+  bridgeRequestVisualizerPermission,
   bridgeScanAndroidLocal,
   bridgeSeek,
   bridgeSetCompanionMode,
+  bridgeSetSystemVisualizerActive,
   bridgeSetVolume,
   bridgeStopAndroidWebMedia,
   bridgeSyncAndroidWebMedia,
@@ -34,6 +38,13 @@ import {
   bridgeTogglePlay,
   isAndroidApp,
 } from './platform/bridge';
+import {
+  pullAndMergeCloud,
+  pushCloudSnapshot,
+  subscribeCloudAuth,
+  type CloudUser,
+} from './services/cloudSync';
+import { isFirebaseConfigured } from './services/firebaseConfig';
 import type {
   AppConfig,
   AppView,
@@ -45,6 +56,8 @@ import type {
   LyricsPayload,
   PaletteColors,
   PlaybackState,
+  PlaylistImportResult,
+  ReactivityLevel,
   RepeatMode,
   SidePanelTab,
   SpectrumFrame,
@@ -74,6 +87,7 @@ const DEFAULT_CONFIG: AppConfig = {
   lanTargetHost: '',
   lanTargetPin: '',
   backgroundStyle: 'silk',
+  reactivityLevel: 'dynamic',
   enableFreeLibraries: false,
   closeToTray: true,
 };
@@ -160,7 +174,7 @@ export default function App() {
   const [appView, setAppView] = useState<AppView>('home');
   const [homeSection, setHomeSection] = useState<HomeSection>('home');
   const [userData, setUserData] = useState<UserLibraryData>(EMPTY_USER_DATA);
-  const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [playlistPickerTarget, setPlaylistPickerTarget] = useState<PlaylistPickerTarget | null>(null);
   // Default to Portada on mobile, 50/50 Lyrics split on desktop
   const [panelTab, setPanelTab] = useState<SidePanelTab>(() => (isAndroidApp() ? 'hidden' : 'lyrics'));
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -172,6 +186,21 @@ export default function App() {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [feedRefreshKey, setFeedRefreshKey] = useState(0);
+  const [visualizerPermGranted, setVisualizerPermGranted] = useState<boolean>(() =>
+    bridgeHasVisualizerPermission()
+  );
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [authResolved, setAuthResolved] = useState<boolean>(() => !isFirebaseConfigured());
+  const [cloudHydrated, setCloudHydrated] = useState<boolean>(() => !isFirebaseConfigured());
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<number | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const configUpdatedAtRef = useRef<number>(0);
+  const cloudHydratedUidRef = useRef<string | null>(null);
+  const suppressCloudPushRef = useRef(false);
+  const userDataRef = useRef<UserLibraryData>(EMPTY_USER_DATA);
+  const configRef = useRef<AppConfig>(DEFAULT_CONFIG);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string>(() => {
     try {
       return window.localStorage.getItem('aura_dismissed_update') || '';
@@ -198,6 +227,8 @@ export default function App() {
   queueIdxRef.current = queueIdx;
   shuffleRef.current = shuffle;
   repeatRef.current = repeat;
+  userDataRef.current = userData;
+  configRef.current = config;
 
   useEffect(() => {
     document.documentElement.style.setProperty('--aura-accent', palette.accentHex);
@@ -211,9 +242,6 @@ export default function App() {
         setConfig(cfg);
         setLyricsOffsetMs(cfg.lyricsOffsetMs || 0);
         setLanConn({ host: cfg.lanTargetHost || '', pin: cfg.lanTargetPin || '' });
-        if (!cfg.youtubeApiKey || !cfg.youtubeApiKey.trim()) {
-          setOnboardingOpen(true);
-        }
 
         if (isAndroid) {
           const lib = bridgeScanAndroidLocal();
@@ -247,11 +275,112 @@ export default function App() {
           setCompanion(comp);
           setUserData(ud);
         }
+        setConfigLoaded(true);
       } catch {
-        // First boot fallback
+        setConfigLoaded(true);
       }
     })();
   }, [isAndroid]);
+
+  // Listen to Android Visualizer runtime permission result.
+  useEffect(() => {
+    if (!isAndroid) return;
+    const onVisPerm = (ev: Event) => {
+      const granted = Boolean((ev as CustomEvent<{ granted?: boolean }>).detail?.granted);
+      setVisualizerPermGranted(granted);
+    };
+    window.addEventListener('aura-android-visualizer-perm', onVisPerm);
+    return () => window.removeEventListener('aura-android-visualizer-perm', onVisPerm);
+  }, [isAndroid]);
+
+  // Enable Android SystemVisualizer only while YouTube audio is actively playing with permission.
+  useEffect(() => {
+    if (!isAndroid) return;
+    const shouldRun =
+      visualizerPermGranted &&
+      playback.isPlaying &&
+      !companionMode &&
+      !lanRemoteMode &&
+      playback.track?.source === 'youtube';
+    bridgeSetSystemVisualizerActive(shouldRun);
+    return () => {
+      if (shouldRun) bridgeSetSystemVisualizerActive(false);
+    };
+  }, [isAndroid, visualizerPermGranted, playback.isPlaying, playback.track?.source, companionMode, lanRemoteMode]);
+
+  // Subscribe to Firebase Auth and perform initial smart merge upon login.
+  useEffect(() => {
+    return subscribeCloudAuth((user) => {
+      setCloudUser(user);
+      setAuthResolved(true);
+      if (!user) {
+        cloudHydratedUidRef.current = null;
+        setCloudHydrated(!isFirebaseConfigured());
+        setCloudSyncError(null);
+      }
+    });
+  }, []);
+
+  const performCloudMergeSync = useCallback(async (uid: string) => {
+    setCloudSyncing(true);
+    setCloudSyncError(null);
+    suppressCloudPushRef.current = true;
+    try {
+      const res = await pullAndMergeCloud(
+        uid,
+        userDataRef.current,
+        configRef.current,
+        configUpdatedAtRef.current
+      );
+      const savedLib = await invoke<UserLibraryData>('replace_user_library_data', {
+        data: res.library,
+      });
+      const savedCfg = await invoke<AppConfig>('save_app_config', { config: res.config });
+      setUserData(savedLib);
+      setConfig(savedCfg);
+      setLyricsOffsetMs(savedCfg.lyricsOffsetMs || 0);
+      configUpdatedAtRef.current = res.syncedAt;
+      setCloudLastSyncedAt(res.syncedAt);
+      setFeedRefreshKey((k) => k + 1);
+    } catch (err) {
+      setCloudSyncError((err as Error)?.message || 'Error al sincronizar con la nube.');
+    } finally {
+      setCloudSyncing(false);
+      setCloudHydrated(true);
+      window.setTimeout(() => {
+        suppressCloudPushRef.current = false;
+      }, 250);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!cloudUser || !configLoaded) return;
+    if (cloudHydratedUidRef.current === cloudUser.uid) return;
+    cloudHydratedUidRef.current = cloudUser.uid;
+    setCloudHydrated(false);
+    void performCloudMergeSync(cloudUser.uid);
+  }, [cloudUser, configLoaded, performCloudMergeSync]);
+
+  const firebaseEnabled = isFirebaseConfigured();
+  const needsAuthGate = firebaseEnabled && (!authResolved || !cloudUser || !cloudHydrated);
+  const missingApiKey = !(config.youtubeApiKey || '').trim();
+  const apiKeyGateOpen = !needsAuthGate && configLoaded && missingApiKey;
+
+  // Debounced auto-push of library + settings whenever changed while logged in.
+  useEffect(() => {
+    if (!cloudUser || cloudHydratedUidRef.current !== cloudUser.uid || suppressCloudPushRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setCloudSyncing(true);
+      setCloudSyncError(null);
+      void pushCloudSnapshot(cloudUser.uid, userDataRef.current, configRef.current)
+        .then((ts) => setCloudLastSyncedAt(ts))
+        .catch((err) => setCloudSyncError((err as Error)?.message || 'Error al guardar en la nube.'))
+        .finally(() => setCloudSyncing(false));
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [cloudUser, userData, config]);
 
   const playTrack = useCallback(
     async (track: Track, list?: Track[]) => {
@@ -497,12 +626,14 @@ export default function App() {
   }, []);
 
   const handleSaveConfig = useCallback(async (cfg: AppConfig) => {
+    configUpdatedAtRef.current = Date.now();
     const saved = await invoke<AppConfig>('save_app_config', { config: cfg });
     setConfig(saved);
   }, []);
 
   const handleChangeBackgroundStyle = useCallback(
     (style: BackgroundStyle) => {
+      configUpdatedAtRef.current = Date.now();
       setConfig((prev) => {
         const next = { ...prev, backgroundStyle: style };
         void invoke<AppConfig>('save_app_config', { config: next })
@@ -513,6 +644,17 @@ export default function App() {
     },
     []
   );
+
+  const handleChangeReactivityLevel = useCallback((level: ReactivityLevel) => {
+    configUpdatedAtRef.current = Date.now();
+    setConfig((prev) => {
+      const next = { ...prev, reactivityLevel: level };
+      void invoke<AppConfig>('save_app_config', { config: next })
+        .then((saved) => setConfig(saved))
+        .catch(() => {});
+      return next;
+    });
+  }, []);
 
   const handleConnectLanRemote = useCallback(
     async (host: string, pin: string) => {
@@ -914,21 +1056,24 @@ export default function App() {
     setUserData(next);
   }, []);
 
-  const handleAddTrackToPlaylist = useCallback(async (playlistId: string, track: Track) => {
-    const next = await invoke<UserLibraryData>('add_track_to_playlist', { playlistId, track });
-    setUserData(next);
+  const handleAddTracksToPlaylist = useCallback(async (playlistId: string, tracks: Track[]) => {
+    const res = await invoke<PlaylistImportResult>('add_tracks_to_playlist', {
+      playlistId,
+      tracks,
+    });
+    setUserData(res.userData);
   }, []);
 
   const handleCreatePlaylistAndAdd = useCallback(
-    async (name: string, description: string, track: Track) => {
+    async (name: string, description: string, tracks: Track[]) => {
       const afterCreate = await invoke<UserLibraryData>('create_playlist', { name, description });
       const created = afterCreate.playlists[0];
       if (created) {
-        const afterAdd = await invoke<UserLibraryData>('add_track_to_playlist', {
+        const res = await invoke<PlaylistImportResult>('add_tracks_to_playlist', {
           playlistId: created.id,
-          track,
+          tracks,
         });
-        setUserData(afterAdd);
+        setUserData(res.userData);
       } else {
         setUserData(afterCreate);
       }
@@ -941,7 +1086,31 @@ export default function App() {
     setUserData(next);
   }, []);
 
+  const handleImportYouTubePlaylist = useCallback(async (idOrUrl: string): Promise<PlaylistImportResult> => {
+    const res = await invoke<PlaylistImportResult>('import_youtube_playlist', { idOrUrl });
+    setUserData(res.userData);
+    return res;
+  }, []);
+
+  const handleRefreshYouTubePlaylist = useCallback(async (playlistId: string): Promise<PlaylistImportResult> => {
+    const res = await invoke<PlaylistImportResult>('refresh_youtube_playlist', { playlistId });
+    setUserData(res.userData);
+    return res;
+  }, []);
+
+  const handleSignedOut = useCallback(async (clearLocal: boolean) => {
+    if (clearLocal) {
+      const cleared = await invoke<UserLibraryData>('replace_user_library_data', {
+        data: EMPTY_USER_DATA,
+      });
+      setUserData(cleared);
+    }
+    setCloudLastSyncedAt(null);
+    setCloudSyncError(null);
+  }, []);
+
   const backgroundStyle: BackgroundStyle = config.backgroundStyle || 'silk';
+  const reactivityLevel: ReactivityLevel = config.reactivityLevel || 'dynamic';
   const currentIsFavorite = Boolean(
     effectivePb.track && userData.favorites.some((t) => t.id === effectivePb.track?.id)
   );
@@ -1039,6 +1208,7 @@ export default function App() {
         isPlaying={activePlaying}
         spectrumRef={spectrumRef}
         backgroundStyle={backgroundStyle}
+        reactivityLevel={reactivityLevel}
       />
 
       {!isAndroid && isMiniPlayer ? (
@@ -1091,14 +1261,29 @@ export default function App() {
                 onChangeSection={setHomeSection}
                 onSaveConfig={handleSaveConfig}
                 onChangeBackgroundStyle={handleChangeBackgroundStyle}
+                onChangeReactivityLevel={handleChangeReactivityLevel}
                 onPlayTrack={(t, list) => void playTrack(t, list)}
                 onEnqueueTrack={(t) => setQueue((q) => [...q, t])}
                 onToggleFavorite={handleToggleFavorite}
-                onOpenPlaylistPicker={(t) => setPlaylistPickerTrack(t)}
+                onOpenPlaylistPicker={(tracks, label, subtitle) =>
+                  setPlaylistPickerTarget({ tracks, label, subtitle })
+                }
                 onCreatePlaylist={handleCreatePlaylist}
                 onRenamePlaylist={handleRenamePlaylist}
                 onDeletePlaylist={handleDeletePlaylist}
                 onRemoveFromPlaylist={handleRemoveFromPlaylist}
+                onImportYouTubePlaylist={handleImportYouTubePlaylist}
+                onRefreshYouTubePlaylist={handleRefreshYouTubePlaylist}
+                visualizerPermGranted={visualizerPermGranted}
+                onRequestVisualizerPermission={() => bridgeRequestVisualizerPermission()}
+                cloudUser={cloudUser}
+                cloudSyncing={cloudSyncing}
+                cloudLastSyncedAt={cloudLastSyncedAt}
+                cloudSyncError={cloudSyncError}
+                onCloudSyncNow={() =>
+                  cloudUser ? performCloudMergeSync(cloudUser.uid) : Promise.resolve()
+                }
+                onCloudSignedOut={handleSignedOut}
                 onOpenFullLibrary={() => setDrawerOpen(true)}
                 onOpenApiKeyOnboarding={() => setOnboardingOpen(true)}
                 updateInfo={updateInfo}
@@ -1256,7 +1441,14 @@ export default function App() {
               onYtSlotRectChange={setYtSlotRect}
               isFavorite={currentIsFavorite}
               onToggleFavorite={() => effectivePb.track && handleToggleFavorite(effectivePb.track)}
-              onOpenPlaylistPicker={() => effectivePb.track && setPlaylistPickerTrack(effectivePb.track)}
+              onOpenPlaylistPicker={() =>
+                effectivePb.track &&
+                setPlaylistPickerTarget({
+                  label: effectivePb.track.title,
+                  subtitle: effectivePb.track.artist,
+                  tracks: [effectivePb.track],
+                })
+              }
               onGoHome={() => {
                 setHomeSection('home');
                 setAppView('home');
@@ -1301,26 +1493,39 @@ export default function App() {
           />
 
           <PlaylistPickerModal
-            track={playlistPickerTrack}
+            target={playlistPickerTarget}
             playlists={userData.playlists}
-            onClose={() => setPlaylistPickerTrack(null)}
-            onAddToPlaylist={handleAddTrackToPlaylist}
+            onClose={() => setPlaylistPickerTarget(null)}
+            onAddToPlaylist={handleAddTracksToPlaylist}
             onCreateAndAdd={handleCreatePlaylistAndAdd}
           />
 
           <ApiKeyOnboardingModal
-            isOpen={onboardingOpen}
+            isOpen={apiKeyGateOpen || (!needsAuthGate && onboardingOpen)}
+            required={apiKeyGateOpen}
             initialKey={config.youtubeApiKey || ''}
             onSaveApiKey={async (key) => {
               await handleSaveConfig({ ...config, youtubeApiKey: key });
             }}
             onSuccess={() => {
               setOnboardingOpen(false);
-              setDrawerOpen(true);
               setFeedRefreshKey((k) => k + 1);
             }}
-            onSkip={() => setOnboardingOpen(false)}
+            onSkip={() => {
+              if (!apiKeyGateOpen) setOnboardingOpen(false);
+            }}
           />
+
+          {needsAuthGate && (
+            <AuthGateModal
+              loading={!authResolved || (Boolean(cloudUser) && !cloudHydrated)}
+              loadingLabel={
+                !authResolved
+                  ? 'Verificando sesión...'
+                  : 'Sincronizando tu biblioteca y ajustes...'
+              }
+            />
+          )}
 
           {updateInfo?.updateAvailable && dismissedUpdateVersion !== updateInfo.latestVersion && (
             <UpdateBanner

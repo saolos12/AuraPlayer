@@ -18,6 +18,10 @@ class AuraBridge(
     private val activity: MainActivity,
     private val webView: WebView
 ) {
+    private val systemVisualizer = SystemVisualizer(activity) { json ->
+        emitEvent("aura-android-spectrum", json)
+    }
+
     init {
         AuraPlaybackService.stateCallback = { json -> emitEvent("aura-android-state", json) }
         AuraPlaybackService.spectrumCallback = { json -> emitEvent("aura-android-spectrum", json) }
@@ -27,6 +31,33 @@ class AuraBridge(
             val safe = action.replace("'", "")
             emitEvent("aura-android-media-action", "{\"action\":\"$safe\",\"positionMs\":$posMs}")
         }
+    }
+
+    fun releaseResources() {
+        systemVisualizer.release()
+    }
+
+    @JavascriptInterface
+    fun hasVisualizerPermission(): Boolean = systemVisualizer.hasPermission()
+
+    @JavascriptInterface
+    fun requestVisualizerPermission() {
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                4703
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun setSystemVisualizerActive(enabled: Boolean) {
+        systemVisualizer.setActive(enabled)
+    }
+
+    fun notifyVisualizerPermissionResult(granted: Boolean) {
+        emitEvent("aura-android-visualizer-perm", "{\"granted\":$granted}")
     }
 
     @JavascriptInterface
@@ -179,7 +210,8 @@ class AuraBridge(
             "https://www.youtube.com/",
             "https://music.youtube.com/",
             "https://github.com/saolos12/AuraPlayer",
-            "https://console.cloud.google.com/"
+            "https://console.cloud.google.com/",
+            "https://accounts.google.com/"
         )
         if (allowed.none { trimmed.startsWith(it) }) return
         activity.runOnUiThread {

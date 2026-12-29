@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
   private var webViewRef: WebView? = null
+  private var auraBridgeRef: AuraBridge? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private val keepAliveRunnable = Runnable {
     if (AuraPlaybackService.shouldKeepWebViewAlive()) {
@@ -84,7 +85,21 @@ class MainActivity : TauriActivity() {
     webView.settings.javaScriptCanOpenWindowsAutomatically = true
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-    webView.addJavascriptInterface(AuraBridge(this, webView), "__AURA_ANDROID__")
+    val bridge = AuraBridge(this, webView)
+    auraBridgeRef = bridge
+    webView.addJavascriptInterface(bridge, "__AURA_ANDROID__")
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == 4703) {
+      val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+      auraBridgeRef?.notifyVisualizerPermissionResult(granted)
+    }
   }
 
   private fun scheduleKeepAlive(phase: String) {
@@ -114,6 +129,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    auraBridgeRef?.releaseResources()
+    auraBridgeRef = null
     mainHandler.removeCallbacks(keepAliveRunnable)
     super.onDestroy()
   }

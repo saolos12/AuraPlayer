@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
-import type { BackgroundStyle, PaletteColors, SpectrumFrame } from '../types';
+import type { BackgroundStyle, PaletteColors, ReactivityLevel, SpectrumFrame } from '../types';
 import { FRAG_SHADER, VERT_SHADER } from '../shaders/atmosphere';
 
 interface Props {
@@ -8,6 +8,7 @@ interface Props {
   isPlaying: boolean;
   spectrumRef: MutableRefObject<SpectrumFrame>;
   backgroundStyle: BackgroundStyle;
+  reactivityLevel: ReactivityLevel;
 }
 
 const STYLE_INDEX: Record<BackgroundStyle, number> = {
@@ -33,11 +34,24 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLSh
   return s;
 }
 
-export function FluidCanvas({ palette, isPlaying, spectrumRef, backgroundStyle }: Props) {
+const REACTIVITY_GAIN: Record<ReactivityLevel, number> = {
+  subtle: 0.65,
+  dynamic: 1.25,
+  intense: 1.85,
+};
+
+export function FluidCanvas({
+  palette,
+  isPlaying,
+  spectrumRef,
+  backgroundStyle,
+  reactivityLevel,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const targetPaletteRef = useRef(palette.colors);
   const isPlayingRef = useRef(isPlaying);
   const targetStyleRef = useRef<number>(STYLE_INDEX[backgroundStyle] ?? 0);
+  const targetReactivityRef = useRef<number>(REACTIVITY_GAIN[reactivityLevel] ?? 1.18);
 
   useEffect(() => {
     targetPaletteRef.current = palette.colors;
@@ -50,6 +64,10 @@ export function FluidCanvas({ palette, isPlaying, spectrumRef, backgroundStyle }
   useEffect(() => {
     targetStyleRef.current = STYLE_INDEX[backgroundStyle] ?? 0;
   }, [backgroundStyle]);
+
+  useEffect(() => {
+    targetReactivityRef.current = REACTIVITY_GAIN[reactivityLevel] ?? 1.18;
+  }, [reactivityLevel]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -84,6 +102,8 @@ export function FluidCanvas({ palette, isPlaying, spectrumRef, backgroundStyle }
     const uMid = gl.getUniformLocation(prog, 'uMid');
     const uTreble = gl.getUniformLocation(prog, 'uTreble');
     const uEnergy = gl.getUniformLocation(prog, 'uEnergy');
+    const uBeat = gl.getUniformLocation(prog, 'uBeat');
+    const uReactivity = gl.getUniformLocation(prog, 'uReactivity');
     const uColors = [
       gl.getUniformLocation(prog, 'uColor0'),
       gl.getUniformLocation(prog, 'uColor1'),
@@ -99,6 +119,11 @@ export function FluidCanvas({ palette, isPlaying, spectrumRef, backgroundStyle }
     let curMid = 0;
     let curTreble = 0;
     let curEnergy = 0;
+    let curBeat = 0;
+    let avgBass = 0.08;
+    let curReactivity = targetReactivityRef.current;
+    let silentPlayingSec = 0;
+    let lastCssWrite = 0;
     let curPlaying = isPlayingRef.current ? 1 : 0;
     let styleA = targetStyleRef.current;
     let styleB = targetStyleRef.current;
@@ -125,14 +150,57 @@ export function FluidCanvas({ palette, isPlaying, spectrumRef, backgroundStyle }
 
       const sp = spectrumRef.current;
       const playTarget = isPlayingRef.current ? 1 : 0;
-      curPlaying += (playTarget - curPlaying) * Math.min(1, dt * 3.0);
-      curBass += (sp.bass - curBass) * Math.min(1, dt * 4.2);
-      curMid += (sp.mid - curMid) * Math.min(1, dt * 3.6);
-      curTreble += (sp.treble - curTreble) * Math.min(1, dt * 4.4);
-      curEnergy += (sp.energy - curEnergy) * Math.min(1, dt * 3.4);
+      curPlaying += (playTarget - curPlaying) * Math.min(1, dt * 3.5);
+      curReactivity += (targetReactivityRef.current - curReactivity) * Math.min(1, dt * 4.0);
 
-      // Strictly monotonic phase integration — silky flow that never jumps backwards on beats.
-      phase += dt * (0.20 + curPlaying * 0.34 + curEnergy * 0.42);
+      let rawBass = sp.bass;
+      let rawMid = sp.mid;
+      let rawTreble = sp.treble;
+      let rawEnergy = sp.energy;
+
+      // Gentle rhythmic fallback when playing without live FFT permission (e.g. YouTube Android fallback).
+      if (isPlayingRef.current && rawEnergy < 0.008) {
+        silentPlayingSec += dt;
+        if (silentPlayingSec > 0.8) {
+          const tSec = now * 0.001;
+          const pulse = Math.pow(0.5 + 0.5 * Math.sin(tSec * 2.0 * Math.PI * 1.92), 3.0);
+          rawBass = 0.14 + 0.36 * pulse;
+          rawMid = 0.16 + 0.22 * (0.5 + 0.5 * Math.sin(tSec * 3.1 + 0.7));
+          rawTreble = 0.12 + 0.18 * (0.5 + 0.5 * Math.cos(tSec * 5.2));
+          rawEnergy = 0.16 + 0.28 * pulse;
+        }
+      } else {
+        silentPlayingSec = 0;
+      }
+
+      // Snappy, musical envelopes so beats feel alive without jitter.
+      const follow = (cur: number, target: number, attack: number, release: number) =>
+        cur + (target - cur) * Math.min(1, dt * (target > cur ? attack : release));
+
+      curBass = follow(curBass, rawBass, 13.5, 4.2);
+      curMid = follow(curMid, rawMid, 11.5, 3.8);
+      curTreble = follow(curTreble, rawTreble, 13.0, 4.6);
+      curEnergy = follow(curEnergy, rawEnergy, 10.5, 3.5);
+
+      // Responsive bass onset detector that punches cleanly on kicks.
+      avgBass += (rawBass - avgBass) * Math.min(1, dt * 2.5);
+      const onset = Math.max(0, rawBass - avgBass * 1.15 - 0.032);
+      const beatTarget = isPlayingRef.current ? Math.min(1, onset * 3.4) : 0;
+      curBeat = follow(curBeat, beatTarget, 14.5, 4.8);
+      if (curBeat < 0.002) curBeat = 0;
+
+      // Strictly monotonic phase integration — fluid flow driven noticeably by energy & beats.
+      phase +=
+        dt *
+        (0.20 + curPlaying * 0.30 + curEnergy * 0.56 * curReactivity + curBeat * 0.48 * curReactivity);
+
+      // Push CSS vars for the album cover halo without triggering React re-renders.
+      if (now - lastCssWrite > 32) {
+        lastCssWrite = now;
+        const rootStyle = document.documentElement.style;
+        rootStyle.setProperty('--aura-bass', Math.min(1, curBass * curReactivity).toFixed(3));
+        rootStyle.setProperty('--aura-beat', Math.min(1, curBeat * curReactivity).toFixed(3));
+      }
 
       const target = targetPaletteRef.current;
       const lerpC = Math.min(1, dt * 1.85);
@@ -159,6 +227,8 @@ export function FluidCanvas({ palette, isPlaying, spectrumRef, backgroundStyle }
       gl.uniform1f(uMid, curMid);
       gl.uniform1f(uTreble, curTreble);
       gl.uniform1f(uEnergy, curEnergy);
+      gl.uniform1f(uBeat, curBeat);
+      gl.uniform1f(uReactivity, curReactivity);
       gl.uniform1i(uStyleA, styleA);
       gl.uniform1i(uStyleB, styleB);
       gl.uniform1f(uStyleMix, styleMix);

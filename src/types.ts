@@ -102,7 +102,7 @@ export interface SubsonicConfig {
   password: string;
 }
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 export type BackgroundStyle =
   | 'silk'
@@ -125,6 +125,14 @@ export const BACKGROUND_STYLES: { id: BackgroundStyle; label: string }[] = [
   { id: 'velvet', label: 'Terciopelo' },
 ];
 
+export type ReactivityLevel = 'subtle' | 'dynamic' | 'intense';
+
+export const REACTIVITY_LEVELS: { id: ReactivityLevel; label: string; desc: string }[] = [
+  { id: 'subtle', label: 'Sutil', desc: 'Pulso suave y elegante' },
+  { id: 'dynamic', label: 'Dinámico', desc: 'Equilibrio con detección de beats' },
+  { id: 'intense', label: 'Intenso', desc: 'Máxima respuesta a graves y energía' },
+];
+
 export interface AppConfig {
   localFolders: string[];
   subsonic: SubsonicConfig;
@@ -143,6 +151,7 @@ export interface AppConfig {
   lanTargetHost: string;
   lanTargetPin: string;
   backgroundStyle: BackgroundStyle;
+  reactivityLevel: ReactivityLevel;
   enableFreeLibraries: boolean;
   closeToTray: boolean;
 }
@@ -208,6 +217,28 @@ export interface UserPlaylist {
   createdAt: number;
   updatedAt: number;
   tracks: Track[];
+  coverUrl?: string | null;
+  sourcePlaylistId?: string | null;
+  sourceLabel?: string | null;
+}
+
+export interface YouTubePlaylistSummary {
+  id: string;
+  title: string;
+  channelTitle: string;
+  thumbnailUrl?: string | null;
+  itemCount: number;
+}
+
+export interface YouTubePlaylistDetails {
+  playlist: YouTubePlaylistSummary;
+  tracks: Track[];
+}
+
+export interface PlaylistImportResult {
+  userData: UserLibraryData;
+  playlistId: string;
+  importedCount: number;
 }
 
 export interface UserLibraryData {

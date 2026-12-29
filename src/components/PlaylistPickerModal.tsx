@@ -2,16 +2,22 @@ import { useState } from 'react';
 import type { Track, UserPlaylist } from '../types';
 import { IconClose, IconDisc, IconPlus } from './Icons';
 
+export interface PlaylistPickerTarget {
+  label: string;
+  subtitle?: string;
+  tracks: Track[];
+}
+
 interface Props {
-  track: Track | null;
+  target: PlaylistPickerTarget | null;
   playlists: UserPlaylist[];
   onClose: () => void;
-  onAddToPlaylist: (playlistId: string, track: Track) => Promise<void>;
-  onCreateAndAdd: (name: string, description: string, track: Track) => Promise<void>;
+  onAddToPlaylist: (playlistId: string, tracks: Track[]) => Promise<void>;
+  onCreateAndAdd: (name: string, description: string, tracks: Track[]) => Promise<void>;
 }
 
 export function PlaylistPickerModal({
-  track,
+  target,
   playlists,
   onClose,
   onAddToPlaylist,
@@ -20,7 +26,9 @@ export function PlaylistPickerModal({
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (!track) return null;
+  if (!target || target.tracks.length === 0) return null;
+
+  const isMulti = target.tracks.length > 1;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,7 +36,7 @@ export function PlaylistPickerModal({
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      await onCreateAndAdd(trimmed, '', track);
+      await onCreateAndAdd(trimmed, '', target.tracks);
       setNewName('');
       onClose();
     } finally {
@@ -40,7 +48,7 @@ export function PlaylistPickerModal({
     if (busy) return;
     setBusy(true);
     try {
-      await onAddToPlaylist(plId, track);
+      await onAddToPlaylist(plId, target.tracks);
       onClose();
     } finally {
       setBusy(false);
@@ -54,14 +62,15 @@ export function PlaylistPickerModal({
       aria-modal="true"
       aria-label="Agregar a playlist"
     >
-      <div className="w-full max-w-[380px] rounded-2xl bg-[#121219] border border-white/[0.12] shadow-2xl p-5 text-white">
+      <div className="w-full max-w-[400px] rounded-2xl bg-[#121219] border border-white/[0.12] shadow-2xl p-5 text-white">
         <div className="flex items-start justify-between gap-2 pb-3 border-b border-white/[0.08]">
           <div className="min-w-0">
             <h3 className="font-display text-[16px] font-bold tracking-tight">
-              Agregar a playlist
+              {isMulti ? `Agregar ${target.tracks.length} canciones a playlist` : 'Agregar a playlist'}
             </h3>
             <p className="text-[12px] text-white/55 truncate mt-0.5">
-              {track.title} · {track.artist}
+              {target.label}
+              {target.subtitle ? ` · ${target.subtitle}` : ''}
             </p>
           </div>
           <button
@@ -78,7 +87,7 @@ export function PlaylistPickerModal({
           <input
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="Nueva playlist..."
+            placeholder={isMulti ? 'Crear nueva playlist y juntar...' : 'Nueva playlist...'}
             className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-white/[0.07] border border-white/[0.12] text-[13px] text-white placeholder:text-white/38 focus:outline-none focus:border-white/30"
           />
           <button
@@ -91,19 +100,21 @@ export function PlaylistPickerModal({
           </button>
         </form>
 
-        <div className="mt-3 max-h-[240px] overflow-y-auto aura-scroll flex flex-col gap-1">
+        <div className="mt-3 max-h-[260px] overflow-y-auto aura-scroll flex flex-col gap-1">
           {playlists.length === 0 ? (
             <p className="text-[12px] text-white/45 text-center py-6">
               Aún no tienes playlists. Crea la primera arriba.
             </p>
           ) : (
             playlists.map((pl) => {
-              const already = pl.tracks.some((t) => t.id === track.id);
+              const existingIds = new Set(pl.tracks.map((t) => t.id));
+              const newCount = target.tracks.filter((t) => !existingIds.has(t.id)).length;
+              const alreadyAll = newCount === 0;
               return (
                 <button
                   key={pl.id}
                   type="button"
-                  disabled={already || busy}
+                  disabled={alreadyAll || busy}
                   onClick={() => void handleAdd(pl.id)}
                   className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-left hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-55"
                 >
@@ -118,8 +129,14 @@ export function PlaylistPickerModal({
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] text-white/55 shrink-0">
-                    {already ? 'Agregada' : 'Añadir'}
+                  <span className="text-[11px] text-white/60 shrink-0 tabular-nums">
+                    {alreadyAll
+                      ? isMulti
+                        ? 'Ya agregadas'
+                        : 'Agregada'
+                      : isMulti
+                      ? `Añadir +${newCount}`
+                      : 'Añadir'}
                   </span>
                 </button>
               );
